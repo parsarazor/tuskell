@@ -87,7 +87,7 @@ checkDecl env (DAlphabet ln mName syms) =
                then addDiag ln DWarning ("Duplicate symbols in alphabet '" ++ key ++ "'") env
                else env
       env2 = if M.member key (seAlphas env1)
-               then addDiag ln DWarning ("Redefining alphabet '" ++ key ++ "'") env1
+               then addDiag ln DError ("Redefinition of alphabet '" ++ key ++ "'") env1
                else env1
   in env2 { seAlphas = M.insert key (S.fromList syms) (seAlphas env2) }
 
@@ -98,7 +98,11 @@ checkDecl env (DMachine ln kind mname mInAlpha mOutAlpha states) =
                then addDiag ln DError ("Redefinition of machine '" ++ mname ++ "'") env
                else env
       (mInSet, env1) = case M.lookup inKey (seAlphas env0) of
-        Just aSet -> (Just aSet, env0)
+        Just aSet ->
+          let eBlank = if kind == KTM && S.member '_' aSet
+                         then addDiag ln DError ("Turing Machine input alphabet '" ++ inKey ++ "' must not contain the blank symbol '_'") env0
+                         else env0
+          in (Just aSet, eBlank)
         Nothing   -> (Nothing, addDiag ln DError ("Undefined input alphabet '" ++ inKey ++ "' for machine '" ++ mname ++ "'") env0)
 
       (mOutSet, env1b) = case kind of
@@ -118,7 +122,10 @@ checkDecl env (DMachine ln kind mname mInAlpha mOutAlpha states) =
             eRej = if kind /= KTM && sdReject st
                      then addDiag (sdLine st) DWarning ("'reject' state flag is specific to Turing Machines ('tm')") eAcc
                      else eAcc
-        in (S.insert (sdName st) seen, eRej)
+            eBoth = if sdAccept st && sdReject st
+                      then addDiag (sdLine st) DError ("State '" ++ sdName st ++ "' in machine '" ++ mname ++ "' cannot be both accept and reject") eRej
+                      else eRej
+        in (S.insert (sdName st) seen, eBoth)
 
       starts = filter sdStart states
       env3 = case starts of
@@ -173,8 +180,7 @@ checkDecl env (DMachine ln kind mname mInAlpha mOutAlpha states) =
   in env6 { seVars = M.insert mname staticTy (seVars env6) }
 
 checkDecl env (DCFG ln gname mAlpha rules) =
-  let aKey = maybe defaultAlphaKey id mAlpha
-      env0 = if M.member gname (seVars env)
+  let env0 = if M.member gname (seVars env)
                then addDiag ln DError ("Redefinition of '" ++ gname ++ "'") env
                else env
       (mAlphaSet, env1) = case M.lookup aKey (seAlphas env0) of
@@ -184,6 +190,7 @@ checkDecl env (DCFG ln gname mAlpha rules) =
       env2 = foldl' (checkRule lhsSet mAlphaSet) env1 rules
   in env2 { seVars = M.insert gname (TCFG_T aKey) (seVars env2) }
   where
+    aKey = maybe defaultAlphaKey id mAlpha
     checkRule lhsSet mAlphaSet e rule =
       foldl' (\eAcc sym ->
         if S.member sym lhsSet

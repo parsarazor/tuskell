@@ -264,7 +264,7 @@ formatCFGTraceLog name g inp mTree = unlines $
           Just pt -> ["CYK Parse Tree:", formatParseTree pt]) ++
   [ "============================================================" ]
 
-formatPCPLog :: PCP -> Int -> Either Int PCPSolution -> String
+formatPCPLog :: PCP -> Int -> PCPResult -> String
 formatPCPLog pcp lim res = unlines $
   [ "============================================================"
   , "TUSKELL POST CORRESPONDENCE PROBLEM (PCP) SOLVER LOG"
@@ -277,9 +277,11 @@ formatPCPLog pcp lim res = unlines $
   [ "============================================================" ]
   where
     body = case res of
-      Left ex ->
+      PCPNoMatch ex ->
         [ "Status   : NO MATCH FOUND within depth " ++ show lim ++ " (explored " ++ show ex ++ " states)" ]
-      Right sol ->
+      PCPLimitReached ex ->
+        [ "Status   : SEARCH LIMIT REACHED (explored " ++ show ex ++ " states before exhausting depth " ++ show lim ++ "; satisfiability unknown)" ]
+      PCPMatch sol ->
         [ "Status   : MATCH FOUND!"
         , "Sequence : " ++ show (pcpIndices sol)
         , "Top      : " ++ intercalate " | " [ fst (pcpTiles pcp !! (i - 1)) | i <- pcpIndices sol ]
@@ -316,15 +318,17 @@ formatCliqueLog red = unlines $
   , "Vertices : " ++ show (length (crNodes red))
   , "Edges    : " ++ show (length (crEdges red))
   , "------------------------------------------------------------"
-  ] ++ (case crModel red of
-          Nothing -> ["SAT Status : UNSATISFIABLE -> Graph has NO " ++ show (crK red) ++ "-clique"]
-          Just _  ->
-            [ "SAT Status : SATISFIABLE -> Verified " ++ show (crK red) ++ "-clique found!"
-            , "Clique IDs : " ++ show (crClique red)
-            , "Vertices   : " ++ intercalate ", "
-                [ "C" ++ show (clqClause nd) ++ ":" ++ fmtLit (clqLit nd)
-                | nd <- crNodes red, clqId nd `elem` crClique red ]
-            ]) ++
+  ] ++ (if crWitnessSkipped red
+          then ["SAT Status : SKIPPED (>20 vars; polynomial-time graph reduction constructed without exponential SAT solve)"]
+          else case crModel red of
+            Nothing -> ["SAT Status : UNSATISFIABLE -> Graph has NO " ++ show (crK red) ++ "-clique"]
+            Just _  ->
+              [ "SAT Status : SATISFIABLE -> Verified " ++ show (crK red) ++ "-clique found!"
+              , "Clique IDs : " ++ show (crClique red)
+              , "Vertices   : " ++ intercalate ", "
+                  [ "C" ++ show (clqClause nd) ++ ":" ++ fmtLit (clqLit nd)
+                  | nd <- crNodes red, clqId nd `elem` crClique red ]
+              ]) ++
   [ "============================================================" ]
   where
     fmtLit (Pos v) = v

@@ -72,6 +72,7 @@ parseAtom ('(' : cs) = do
 parseAtom ('\\' : c : cs) = Right (RLit c, cs)
 parseAtom ['\\']          = Left "Regex syntax error: trailing '\\'"
 parseAtom ('\949' : cs)   = Right (REps, cs)
+parseAtom ('\8709' : cs)  = Right (REmpty, cs)
 parseAtom ('*' : _)       = Left "Regex syntax error: unexpected '*'"
 parseAtom ('+' : _)       = Left "Regex syntax error: unexpected '+'"
 parseAtom ('?' : _)       = Left "Regex syntax error: unexpected '?'"
@@ -178,10 +179,15 @@ dfaToRegex dRaw =
           cleaned = M.filterWithKey (\(i, j) _ -> i /= rip && j /= rip) g
       in foldl' (\m (k, r) -> M.insertWith rAlt k r m) cleaned updates
 
+    escapeLit :: Char -> String
+    escapeLit c
+      | c `elem` ("()|*+?\\\949\8709" :: String) = ['\\', c]
+      | otherwise                                = [c]
+
     prettyReg :: Int -> RegAST -> String
     prettyReg _ REmpty     = "∅"
     prettyReg _ REps       = "ε"
-    prettyReg _ (RLit c)   = [c]
+    prettyReg _ (RLit c)   = escapeLit c
     prettyReg p (RAlt a b) =
       let s = prettyReg 1 a ++ "|" ++ prettyReg 1 b
       in if p > 1 then "(" ++ s ++ ")" else s
@@ -190,7 +196,7 @@ dfaToRegex dRaw =
       in if p > 2 then "(" ++ s ++ ")" else s
     prettyReg _ (RStar a)  =
       case a of
-        RLit c -> [c, '*']
+        RLit c -> escapeLit c ++ "*"
         _      -> "(" ++ prettyReg 0 a ++ ")*"
     prettyReg _ (RPlus a)  = "(" ++ prettyReg 0 a ++ ")+"
     prettyReg _ (ROpt a)   = "(" ++ prettyReg 0 a ++ ")?"

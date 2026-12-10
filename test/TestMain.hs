@@ -1,0 +1,285 @@
+module Main (main) where
+
+import Automata
+import CFG
+import Decide
+import Eval
+import Lexer
+import PDA
+import Parser
+import Regex
+import Semantic
+import TM
+import Control.Monad (unless)
+import Data.List (isInfixOf)
+import qualified Data.Map.Strict as M
+import qualified Data.Set as S
+import System.Directory (doesFileExist, removeDirectoryRecursive)
+import System.Exit (exitFailure, exitSuccess)
+import System.IO (hPutStrLn, stderr)
+
+type TestResult = Either String ()
+
+assertBool :: String -> Bool -> TestResult
+assertBool _ True  = Right ()
+assertBool msg False = Left msg
+
+assertEq :: (Eq a, Show a) => String -> a -> a -> TestResult
+assertEq msg expected actual
+  | expected == actual = Right ()
+  | otherwise = Left (msg ++ ": expected " ++ show expected ++ ", got " ++ show actual)
+
+checkSource :: String -> Either String [Diagnostic]
+checkSource src = do
+  toks <- tokenize src
+  ast  <- parseProgram toks
+  Right (checkProgram ast)
+
+runTests :: [(String, IO TestResult)] -> IO ()
+runTests tests = go tests (0 :: Int) (0 :: Int)
+  where
+    go [] passed failed = do
+      putStrLn $ "\nResults: " ++ show passed ++ " passed, " ++ show failed ++ " failed."
+      if failed > 0 then exitFailure else exitSuccess
+    go ((name, act) : rest) passed failed = do
+      r <- act
+      case r of
+        Right () -> do
+          putStrLn $ "  [PASS] " ++ name
+          go rest (passed + 1) failed
+        Left err -> do
+          hPutStrLn stderr $ "  [FAIL] " ++ name ++ " -- " ++ err
+          go rest passed (failed + 1)
+
+main :: IO ()
+main = do
+  putStrLn "=== Tuskell Regression & Theory Test Suite ==="
+  runTests
+    [ ("Semantic: CFG undefined terminal cites alphabet name", testCFGAlphaError)
+    , ("Semantic: alphabet redefinition is an error", testAlphaRedefError)
+    , ("Semantic: TM input alphabet rejects blank '_'", testTMBlankAlphaError)
+    , ("Semantic: state cannot be both accept and reject", testAcceptAndRejectError)
+    , ("Automata: dfaEquivalent handles differing alphabets in both orders", testDFAEquivDiffAlpha)
+    , ("Automata: productDFA handles differing alphabets without Map.! crash", testProductDiffAlpha)
+    , ("Regex: dfaToRegex escapes metacharacters and round-trips", testRegexMetaEscape)
+    , ("Regex: empty-set symbol '∅' parses and round-trips", testRegexEmptySet)
+    , ("CFG/PDA: to_pda isolates terminals, nonterminals, and '$' sentinel", testCfgToPdaNoCollision)
+    , ("PDA: stack deeper than 64 symbols does not falsely reject", testPdaDeepStack)
+    , ("TM: deterministic left move at cell 0 stays at 0 (Sipser)", testTMLeftBoundary)
+    , ("TM: nondeterministic looping branch times out instead of rejecting", testNTMLoopTimeout)
+    , ("TM: nondeterministic profile reports worst-case branch depth", testNTMProfileWorstCase)
+    , ("PCP: limit 0 does not return a 1-tile match", testPCPLimitZero)
+    , ("PCP: hitting internal state budget reports PCPLimitReached", testPCPStateBudget)
+    , ("SAT/CLIQUE: >20 vars skips exponential witness in polynomial time", testCliquePolyTimeGuard)
+    , ("Eval: trace path traversal is rejected and nested relative path succeeds", testTracePaths)
+    ]
+
+testCFGAlphaError :: IO TestResult
+testCFGAlphaError = return $ case checkSource src of
+  Left err -> Left ("unexpected parse error: " ++ err)
+  Right ds -> assertBool "expected error mentioning alphabet 'AB'" $
+    hasErrors ds && any (\d -> "AB" `isInfixOf` diagMsg d) ds
+  where
+    src = unlines
+      [ "alphabet AB = a b"
+      , "cfg G : AB"
+      , "  S -> c"
+      ]
+
+testAlphaRedefError :: IO TestResult
+testAlphaRedefError = return $ case checkSource src of
+  Left err -> Left ("unexpected parse error: " ++ err)
+  Right ds -> assertBool "redefining alphabet must be a compile error" (hasErrors ds)
+  where
+    src = unlines
+      [ "alphabet A = a"
+      , "dfa D1 : A"
+      , "  start accept q0 a->q0"
+      , "alphabet A = a b"
+      , "dfa D2 : A"
+      , "  start accept q0 a->q0 b->q0"
+      , "assert equiv(D1, D2)"
+      ]
+
+testTMBlankAlphaError :: IO TestResult
+testTMBlankAlphaError = return $ case checkSource src of
+  Left err -> Left ("unexpected parse error: " ++ err)
+  Right ds -> assertBool "blank '_' in TM input alphabet must be an error" (hasErrors ds)
+  where
+    src = unlines
+      [ "alphabet A = a _"
+      , "tm T : A"
+      , "  start state q0 _/_,R->qacc"
+      , "  accept state qacc"
+      , "  reject state qrej"
+      ]
+
+testAcceptAndRejectError :: IO TestResult
+testAcceptAndRejectError = return $ case checkSource src of
+  Left err -> Left ("unexpected parse error: " ++ err)
+  Right ds -> assertBool "accept+reject state must be an error" (hasErrors ds)
+  where
+    src = unlines
+      [ "alphabet A = a"
+      , "tm T : A"
+      , "  start accept reject state q0"
+      ]
+
+testDFAEquivDiffAlpha :: IO TestResult
+testDFAEquivDiffAlpha = return $ do
+  let d1 = DFA (S.fromList "a") 0 (S.singleton 0) (M.fromList [((0, 'a'), 0)]) (M.singleton 0 "q0") Nothing
+      d2 = DFA (S.fromList "ab") 0 (S.singleton 0) (M.fromList [((0, 'a'), 0), ((0, 'b'), 0)]) (M.singleton 0 "q0") Nothing
+  assertBool "dfaEquivalent d1 d2 must find witness" (isLeft (dfaEquivalent d1 d2))
+  assertBool "dfaEquivalent d2 d1 must find witness" (isLeft (dfaEquivalent d2 d1))
+  where
+    isLeft (Left _) = True
+    isLeft _        = False
+
+testProductDiffAlpha :: IO TestResult
+testProductDiffAlpha = return $ do
+  let d1 = DFA (S.fromList "a") 0 (S.singleton 0) (M.fromList [((0, 'a'), 0)]) (M.singleton 0 "q0") Nothing
+      d2 = DFA (S.fromList "ab") 0 (S.singleton 0) (M.fromList [((0, 'a'), 0), ((0, 'b'), 0)]) (M.singleton 0 "q0") Nothing
+      p  = productDFA (&&) d1 d2
+  assertBool "intersection accepts \"aa\"" (dfaAccepts p "aa")
+  assertBool "intersection rejects \"ab\"" (not (dfaAccepts p "ab"))
+
+testRegexMetaEscape :: IO TestResult
+testRegexMetaEscape = return $ do
+  let alpha = S.fromList "|a"
+      d = DFA alpha 0 (S.singleton 1) (M.fromList [((0, '|'), 1)]) (M.fromList [(0, "q0"), (1, "q1")]) Nothing
+      pat = dfaToRegex d
+  case regexToNFA alpha pat of
+    Left err -> Left ("failed to reparse escaped regex '" ++ pat ++ "': " ++ err)
+    Right n  -> do
+      assertBool ("regex '" ++ pat ++ "' must accept \"|\"") (nfaAccepts n "|")
+      assertBool ("regex '" ++ pat ++ "' must reject \"\"") (not (nfaAccepts n ""))
+
+testRegexEmptySet :: IO TestResult
+testRegexEmptySet = return $ do
+  let alpha = S.fromList "ab"
+      emptyDFA = DFA alpha 0 S.empty M.empty (M.singleton 0 "q0") Nothing
+      pat = dfaToRegex emptyDFA
+  assertEq "empty DFA prints ∅" "∅" pat
+  case regexToNFA alpha pat of
+    Left err -> Left ("failed to parse '∅': " ++ err)
+    Right n  -> do
+      assertBool "∅ rejects \"\"" (not (nfaAccepts n ""))
+      assertBool "∅ rejects \"a\"" (not (nfaAccepts n "a"))
+
+testCfgToPdaNoCollision :: IO TestResult
+testCfgToPdaNoCollision = return $ do
+  -- Terminal 'S' collides with nonterminal "S"
+  let g1 = CFG (S.fromList "aS") "S" (S.singleton "S") [("S", [GTM 'a'])]
+      p1 = cfgToPDA g1
+  assertBool "CYK rejects \"S\"" (cykParse g1 "S" == Nothing)
+  assertBool "to_pda rejects \"S\"" (not (pdaAccepted (runPDA 1000 p1 "S")))
+  assertBool "to_pda accepts \"a\"" (pdaAccepted (runPDA 1000 p1 "a"))
+  -- Nonterminal "$" collides with bottom-of-stack sentinel
+  let g2 = CFG (S.fromList "a") "$" (S.singleton "$") [("$", [GTM 'a'])]
+      p2 = cfgToPDA g2
+  assertBool "to_pda with NT '$' rejects \"\"" (not (pdaAccepted (runPDA 1000 p2 "")))
+  assertBool "to_pda with NT '$' accepts \"a\"" (pdaAccepted (runPDA 1000 p2 "a"))
+
+testPdaDeepStack :: IO TestResult
+testPdaDeepStack = return $ do
+  let rhs70 = replicate 70 (GTM 'a')
+      g     = CFG (S.singleton 'a') "S" (S.singleton "S") [("S", rhs70)]
+      p     = cfgToPDA g
+      res   = runPDA 5000 p (replicate 70 'a')
+  assertBool "70-symbol RHS must be accepted by to_pda" (pdaAccepted res && not (pdaTimedOut res))
+
+testTMLeftBoundary :: IO TestResult
+testTMLeftBoundary = return $ do
+  -- At cell 0 reading 'a', write 'b' and move L (stays at 0); then reading 'b' accept.
+  let tm = TM (S.singleton 'a') 0 (S.singleton 1) (S.singleton 2)
+             (M.fromList
+               [ ((0, 'a'), [TMTrans 'b' TML 0])
+               , ((0, 'b'), [TMTrans 'b' TMS 1])
+               ])
+             (M.fromList [(0, "q0"), (1, "qacc"), (2, "qrej")])
+      res = runTM 20 tm "a"
+  assertEq "head moving L from cell 0 stays at 0" TMAccept (tmrVerdict res)
+  assertEq "accepts in 2 steps" 2 (tmrSteps res)
+
+testNTMLoopTimeout :: IO TestResult
+testNTMLoopTimeout = return $ do
+  -- Nondeterministic TM: branch 1 rejects immediately, branch 2 loops forever on cell 0.
+  let tm = TM (S.singleton 'a') 0 (S.singleton 2) (S.singleton 1)
+             (M.fromList
+               [ ((0, 'a'), [TMTrans 'a' TMS 1, TMTrans 'a' TMS 0])
+               ])
+             (M.fromList [(0, "q0"), (1, "qrej"), (2, "qacc")])
+      res = runTM 50 tm "a"
+  case tmrVerdict res of
+    TMTimeout _ -> Right ()
+    other       -> Left ("expected TMTimeout for looping NTM, got " ++ show other)
+
+testNTMProfileWorstCase :: IO TestResult
+testNTMProfileWorstCase = return $ do
+  -- Branch 1 accepts in 1 step; Branch 2 takes 4 steps to reject.
+  let tm = TM (S.singleton 'a') 0 (S.singleton 1) (S.singleton 5)
+             (M.fromList
+               [ ((0, 'a'), [TMTrans 'a' TMS 1, TMTrans 'a' TMR 2])
+               , ((2, '_'), [TMTrans '_' TMR 3])
+               , ((3, '_'), [TMTrans '_' TMR 4])
+               , ((4, '_'), [TMTrans '_' TMS 5])
+               ])
+             (M.fromList [(0,"q0"),(1,"qacc"),(2,"q2"),(3,"q3"),(4,"q4"),(5,"qrej")])
+      res = runTMProfile 50 tm "a"
+  assertEq "NTM profile verdict" TMAccept (tmrVerdict res)
+  assertEq "NTM profile worst-case depth" 4 (tmrSteps res)
+
+testPCPLimitZero :: IO TestResult
+testPCPLimitZero = return $ do
+  let p = PCP "Direct" [("a", "a")]
+  assertEq "PCP limit 0 must not match" (PCPNoMatch 0) (solvePCP 0 p)
+
+testPCPStateBudget :: IO TestResult
+testPCPStateBudget = return $ do
+  -- High-branching unsolvable instance that exceeds 60,000 states before depth 25
+  let p = PCP "Blowup" [("a", "aa"), ("b", "ba"), ("a", "ab"), ("b", "bb")]
+  case solvePCP 25 p of
+    PCPLimitReached n -> assertBool "explored should be >= 60000" (n >= 60000)
+    other             -> Left ("expected PCPLimitReached, got " ++ show other)
+
+testCliquePolyTimeGuard :: IO TestResult
+testCliquePolyTimeGuard = return $ do
+  let vars = [ "x" ++ show i | i <- [(1 :: Int) .. 25] ]
+      cls  = [ [Pos v, Neg v, Pos "x1"] | v <- vars ]
+      sat  = SAT "Large25" cls
+      red  = reduceSATToClique sat
+  assertBool "witness should be skipped for >20 vars" (crWitnessSkipped red)
+  assertEq "k equals number of clauses" 25 (crK red)
+  assertEq "node count is 3*25" 75 (length (crNodes red))
+
+testTracePaths :: IO TestResult
+testTracePaths = do
+  let outDir = "/tmp/tuskell-test-trace"
+      badSrc = unlines
+        [ "alphabet A = a"
+        , "dfa D : A"
+        , "  start accept q0 a->q0"
+        , "trace D \"a\" to \"../escape.log\""
+        ]
+      okSrc = unlines
+        [ "alphabet A = a"
+        , "dfa D : A"
+        , "  start accept q0 a->q0"
+        , "trace D \"a\" to \"nested/ok.log\""
+        ]
+  r1 <- evalSrc outDir badSrc
+  r2 <- evalSrc outDir okSrc
+  existsNested <- doesFileExist (outDir ++ "/nested/ok.log")
+  existsEscape <- doesFileExist "/tmp/escape.log"
+  removeDirectoryRecursive outDir
+  return $ do
+    assertBool "traversal trace must fail" (erFailed r1)
+    assertBool "escaped file must not exist" (not existsEscape)
+    assertBool "nested relative trace must succeed" (not (erFailed r2) && existsNested)
+  where
+    evalSrc dir src = case tokenize src >>= parseProgram of
+      Left err  -> error ("test parse error: " ++ err)
+      Right ast -> do
+        let ds = checkProgram ast
+        unless (not (hasErrors ds)) (error "unexpected semantic error in test")
+        evalProgram dir ast

@@ -196,16 +196,16 @@ cfgToPDA g =
       qLoop   = 1
       qAccept = 2
       names   = M.fromList [(qStart, "q_start"), (qLoop, "q_loop"), (qAccept, "q_accept")]
-      initTr  = [PDATrans Nothing Nothing [cfgStart g, "$"] qLoop]
+      initTr  = [PDATrans Nothing Nothing [ntSym (cfgStart g), botSym] qLoop]
       ruleTrs =
-        [ PDATrans Nothing (Just lhs) (map symStr rhs) qLoop
+        [ PDATrans Nothing (Just (ntSym lhs)) (map symStr rhs) qLoop
         | (lhs, rhs) <- cfgRules g
         ]
       termTrs =
-        [ PDATrans (Just a) (Just [a]) [] qLoop
+        [ PDATrans (Just a) (Just (tmSym a)) [] qLoop
         | a <- S.toList (cfgAlpha g)
         ]
-      finTr   = [PDATrans Nothing (Just "$") [] qAccept]
+      finTr   = [PDATrans Nothing (Just botSym) [] qAccept]
       trans   = M.fromList [(qStart, initTr), (qLoop, ruleTrs ++ termTrs ++ finTr)]
   in PDA
        { pAlpha  = cfgAlpha g
@@ -215,8 +215,11 @@ cfgToPDA g =
        , pNames  = names
        }
   where
-    symStr (GNT x) = x
-    symStr (GTM c) = [c]
+    botSym        = "$BOT"
+    ntSym x       = "NT:" ++ x
+    tmSym c       = "T:" ++ [c]
+    symStr (GNT x) = ntSym x
+    symStr (GTM c) = tmSym c
 
 formatCFG :: CFG -> String
 formatCFG g = unlines $

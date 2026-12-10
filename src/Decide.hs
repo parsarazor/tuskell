@@ -1,6 +1,7 @@
 module Decide
   ( PCP(..)
   , PCPSolution(..)
+  , PCPResult(..)
   , solvePCP
   , Lit(..)
   , Clause
@@ -15,6 +16,7 @@ module Decide
 
 import Data.List (foldl', isPrefixOf, nub, sort)
 import qualified Data.Map.Strict as M
+import qualified Data.Sequence as Seq
 import qualified Data.Set as S
 
 data PCP = PCP
@@ -28,22 +30,30 @@ data PCPSolution = PCPSolution
   , pcpExplored :: Int
   } deriving (Eq, Show)
 
+data PCPResult
+  = PCPMatch PCPSolution
+  | PCPNoMatch Int
+  | PCPLimitReached Int
+  deriving (Eq, Show)
+
 data PCPSide = TopExtra | BotExtra
   deriving (Eq, Ord, Show)
 
-solvePCP :: Int -> PCP -> Either Int PCPSolution
-solvePCP maxDepth pcp =
-  let indexed = zip [1..] (pcpTiles pcp)
-      initQ   = [ (st, [idx])
-                | (idx, (t, b)) <- indexed
-                , Just st <- [comparePair t b]
-                ]
-      direct  = [ (idx, t) | (idx, (t, b)) <- indexed, t == b ]
-  in case direct of
-       ((idx, s) : _) -> Right (PCPSolution [idx] s 1)
-       [] ->
-         let initVis = S.fromList (map fst initQ)
-         in bfs indexed initQ initVis 0
+solvePCP :: Int -> PCP -> PCPResult
+solvePCP maxDepth pcp
+  | maxDepth <= 0 = PCPNoMatch 0
+  | otherwise =
+      let indexed = zip [1..] (pcpTiles pcp)
+          initQ   = [ (st, [idx])
+                    | (idx, (t, b)) <- indexed
+                    , Just st <- [comparePair t b]
+                    ]
+          direct  = [ (idx, t) | (idx, (t, b)) <- indexed, t == b ]
+      in case direct of
+           ((idx, s) : _) -> PCPMatch (PCPSolution [idx] s 1)
+           [] ->
+             let initVis = S.fromList (map fst initQ)
+             in bfs indexed (Seq.fromList initQ) initVis 0
   where
     maxExplored = 60000
 
@@ -53,14 +63,15 @@ solvePCP maxDepth pcp =
       | t `isPrefixOf` b = Just (BotExtra, drop (length t) b)
       | otherwise        = Nothing
 
-    bfs _ [] _ explored = Left explored
-    bfs indexed (((side, remStr), path) : queue) vis explored
-      | explored >= maxExplored = Left explored
-      | length path >= maxDepth = bfs indexed queue vis (explored + 1)
-      | otherwise =
-          case stepTiles indexed side remStr path vis [] of
-            Right sol -> Right (sol { pcpExplored = explored + 1 })
-            Left (vis', nexts) -> bfs indexed (queue ++ nexts) vis' (explored + 1)
+    bfs indexed queue vis explored = case Seq.viewl queue of
+      Seq.EmptyL -> PCPNoMatch explored
+      ((side, remStr), path) Seq.:< rest
+        | explored >= maxExplored -> PCPLimitReached explored
+        | length path >= maxDepth -> bfs indexed rest vis (explored + 1)
+        | otherwise ->
+            case stepTiles indexed side remStr path vis [] of
+              Right sol -> PCPMatch (sol { pcpExplored = explored + 1 })
+              Left (vis', nexts) -> bfs indexed (rest Seq.>< Seq.fromList nexts) vis' (explored + 1)
 
     stepTiles [] _ _ _ vis acc = Left (vis, reverse acc)
     stepTiles ((idx, (t, b)) : rest) side remStr path vis acc =
@@ -164,12 +175,13 @@ data CliqueNode = CliqueNode
   } deriving (Eq, Ord, Show)
 
 data CliqueReduction = CliqueReduction
-  { crSatName :: String
-  , crK       :: Int
-  , crNodes   :: [CliqueNode]
-  , crEdges   :: [(Int, Int)]
-  , crModel   :: Maybe (M.Map String Bool)
-  , crClique  :: [Int]
+  { crSatName        :: String
+  , crK              :: Int
+  , crNodes          :: [CliqueNode]
+  , crEdges          :: [(Int, Int)]
+  , crModel          :: Maybe (M.Map String Bool)
+  , crClique         :: [Int]
+  , crWitnessSkipped :: Bool
   } deriving (Eq, Show)
 
 reduceSATToClique :: SAT -> CliqueReduction
@@ -189,17 +201,20 @@ reduceSATToClique sat =
         , clqLit u /= negateLit (clqLit v)
         ]
       k = length (satClauses sat)
-      (mModel, cliqueIds) = case solveSAT sat of
-        SATUnsat     -> (Nothing, [])
-        SATModel env ->
-          let chosen =
-                [ clqId nd
-                | ci <- [1 .. k]
-                , let cands = [ n | n <- indexedNodes, clqClause n == ci, evalLit env (clqLit n) ]
-                , nd : _ <- [cands]
-                ]
-          in (Just env, chosen)
-  in CliqueReduction (satName sat) k indexedNodes edges mModel cliqueIds
+      numVars = length (satVars sat)
+      (mModel, cliqueIds, skipped)
+        | numVars > 20 = (Nothing, [], True)
+        | otherwise = case solveSAT sat of
+            SATUnsat     -> (Nothing, [], False)
+            SATModel env ->
+              let chosen =
+                    [ clqId nd
+                    | ci <- [1 .. k]
+                    , let cands = [ n | n <- indexedNodes, clqClause n == ci, evalLit env (clqLit n) ]
+                    , nd : _ <- [cands]
+                    ]
+              in (Just env, chosen, False)
+  in CliqueReduction (satName sat) k indexedNodes edges mModel cliqueIds skipped
   where
     evalLit env (Pos v) = M.findWithDefault False v env
     evalLit env (Neg v) = not (M.findWithDefault False v env)

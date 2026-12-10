@@ -4,6 +4,7 @@ import Lexer
 import Parser
 import Semantic
 import Eval
+import Control.Exception (IOException, evaluate, try)
 import Control.Monad (when)
 import GHC.IO.Encoding (setLocaleEncoding, utf8)
 import System.Environment (getArgs)
@@ -16,10 +17,11 @@ data CliOpts = CliOpts
   , optDumpTokens :: Bool
   , optDumpAST    :: Bool
   , optCheckOnly  :: Bool
+  , optHelp       :: Bool
   }
 
 defaultOpts :: CliOpts
-defaultOpts = CliOpts Nothing "out" False False False
+defaultOpts = CliOpts Nothing "out" False False False False
 
 parseArgs :: [String] -> Either String CliOpts
 parseArgs = go defaultOpts
@@ -30,11 +32,13 @@ parseArgs = go defaultOpts
     go opts ("--dump-tokens" : rest) = go (opts { optDumpTokens = True }) rest
     go opts ("--dump-ast" : rest)    = go (opts { optDumpAST = True }) rest
     go opts ("--check-only" : rest)  = go (opts { optCheckOnly = True }) rest
-    go opts ("-h" : _)               = Left usageText
-    go opts ("--help" : _)           = Left usageText
+    go opts ("-h" : _)               = Right (opts { optHelp = True })
+    go opts ("--help" : _)           = Right (opts { optHelp = True })
     go opts (arg : rest)
       | take 1 arg == "-" = Left ("Unknown option: " ++ arg ++ "\n\n" ++ usageText)
-      | otherwise         = go (opts { optFile = Just arg }) rest
+      | otherwise = case optFile opts of
+          Just _  -> Left ("Multiple input files specified: " ++ arg ++ "\n\n" ++ usageText)
+          Nothing -> go (opts { optFile = Just arg }) rest
 
 usageText :: String
 usageText = unlines
@@ -59,11 +63,17 @@ main = do
   opts <- case parseArgs args of
     Left err -> hPutStrLn stderr err >> exitFailure
     Right o  -> return o
+  when (optHelp opts) $ do
+    putStr usageText
+    exitSuccess
   srcPath <- case optFile opts of
     Just p  -> return p
     Nothing -> hPutStrLn stderr usageText >> exitFailure
 
-  src <- readFile srcPath
+  srcRes <- try (do s <- readFile srcPath; _ <- evaluate (length s); return s) :: IO (Either IOException String)
+  src <- case srcRes of
+    Left ex -> hPutStrLn stderr ("I/O error reading '" ++ srcPath ++ "': " ++ show ex) >> exitFailure
+    Right s -> return s
   putStrLn $ "=== Tuskell Compiler: " ++ srcPath ++ " ==="
 
   -- Phase 1: Lexer
@@ -95,7 +105,10 @@ main = do
       exitSuccess
     else do
       -- Phase 4: Execution, Graphviz DOT/PNG, Trace Logging & Complexity Profiling
-      res <- evalProgram (optOutDir opts) ast
-      if erFailed res
-        then exitFailure
-        else exitSuccess
+      evalRes <- try (evalProgram (optOutDir opts) ast) :: IO (Either IOException EvalResult)
+      case evalRes of
+        Left ex -> hPutStrLn stderr ("I/O error during execution: " ++ show ex) >> exitFailure
+        Right res ->
+          if erFailed res
+            then exitFailure
+            else exitSuccess
