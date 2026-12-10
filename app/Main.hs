@@ -1,44 +1,74 @@
 module Main (main) where
 
-import Lexer
-import Parser
-import Semantic
-import Eval
-import Control.Exception (IOException, evaluate, try)
-import Control.Monad (when)
+import Eval (flatOutputPaths, projectOutputPaths)
+import Project
+import Repl
 import GHC.IO.Encoding (setLocaleEncoding, utf8)
 import System.Environment (getArgs)
 import System.Exit (exitFailure, exitSuccess)
 import System.IO (hPutStrLn, stderr)
 
-data CliOpts = CliOpts
-  { optFile       :: Maybe FilePath
-  , optOutDir     :: FilePath
-  , optDumpTokens :: Bool
-  , optDumpAST    :: Bool
-  , optCheckOnly  :: Bool
-  , optHelp       :: Bool
-  }
+data Command
+  = CmdHelp
+  | CmdRepl FilePath
+  | CmdNew FilePath
+  | CmdRun FilePath
+  | CmdCheck FilePath
+  | CmdTest FilePath
+  | CmdFile FilePath FilePath Bool Bool Bool
 
-defaultOpts :: CliOpts
-defaultOpts = CliOpts Nothing "out" False False False False
+parseCommand :: [String] -> Either String Command
+parseCommand [] = Right (CmdRepl "out")
+parseCommand ["-h"] = Right CmdHelp
+parseCommand ["--help"] = Right CmdHelp
+parseCommand ("repl" : rest) = parseReplOpts "out" rest
+parseCommand ("new" : [dir]) = Right (CmdNew dir)
+parseCommand ("new" : []) = Left "Usage: tuskell new <project-name>"
+parseCommand ("new" : _) = Left "Too many arguments for 'tuskell new'. Usage: tuskell new <project-name>"
+parseCommand ("run" : []) = Right (CmdRun ".")
+parseCommand ("run" : [dir]) = Right (CmdRun dir)
+parseCommand ("run" : _) = Left "Too many arguments for 'tuskell run'. Usage: tuskell run [project-dir]"
+parseCommand ("check" : []) = Right (CmdCheck ".")
+parseCommand ("check" : [dir]) = Right (CmdCheck dir)
+parseCommand ("check" : _) = Left "Too many arguments for 'tuskell check'. Usage: tuskell check [project-dir]"
+parseCommand ("test" : []) = Right (CmdTest ".")
+parseCommand ("test" : [dir]) = Right (CmdTest dir)
+parseCommand ("test" : _) = Left "Too many arguments for 'tuskell test'. Usage: tuskell test [project-dir]"
+parseCommand args = parseFileOpts Nothing "out" False False False args
 
-parseArgs :: [String] -> Either String CliOpts
-parseArgs = go defaultOpts
-  where
-    go opts [] = Right opts
-    go opts ("--out" : dir : rest)   = go (opts { optOutDir = dir }) rest
-    go _    ["--out"]                = Left "Missing directory argument after --out"
-    go opts ("--dump-tokens" : rest) = go (opts { optDumpTokens = True }) rest
-    go opts ("--dump-ast" : rest)    = go (opts { optDumpAST = True }) rest
-    go opts ("--check-only" : rest)  = go (opts { optCheckOnly = True }) rest
-    go opts ("-h" : _)               = Right (opts { optHelp = True })
-    go opts ("--help" : _)           = Right (opts { optHelp = True })
-    go opts (arg : rest)
-      | take 1 arg == "-" = Left ("Unknown option: " ++ arg ++ "\n\n" ++ usageText)
-      | otherwise = case optFile opts of
-          Just _  -> Left ("Multiple input files specified: " ++ arg ++ "\n\n" ++ usageText)
-          Nothing -> go (opts { optFile = Just arg }) rest
+parseReplOpts :: FilePath -> [String] -> Either String Command
+parseReplOpts outDir [] = Right (CmdRepl outDir)
+parseReplOpts _ ("-h" : _) = Right CmdHelp
+parseReplOpts _ ("--help" : _) = Right CmdHelp
+parseReplOpts _ ("--out" : dir : rest) = parseReplOpts dir rest
+parseReplOpts _ ["--out"] = Left "Missing directory argument after --out"
+parseReplOpts _ (arg : _) = Left ("Unknown option for repl: " ++ arg ++ "\n\n" ++ usageText)
+
+parseFileOpts :: Maybe FilePath -> FilePath -> Bool -> Bool -> Bool -> [String] -> Either String Command
+parseFileOpts mFile outDir dumpTok dumpAst chkOnly [] =
+  case mFile of
+    Just f -> Right (CmdFile f outDir dumpTok dumpAst chkOnly)
+    Nothing
+      | dumpTok || dumpAst || chkOnly ->
+          Left ("Missing input file for single-file option\n\n" ++ usageText)
+      | otherwise -> Right (CmdRepl outDir)
+parseFileOpts mFile _ dumpTok dumpAst chkOnly ("--out" : dir : rest) =
+  parseFileOpts mFile dir dumpTok dumpAst chkOnly rest
+parseFileOpts _ _ _ _ _ ["--out"] =
+  Left "Missing directory argument after --out"
+parseFileOpts mFile outDir _ dumpAst chkOnly ("--dump-tokens" : rest) =
+  parseFileOpts mFile outDir True dumpAst chkOnly rest
+parseFileOpts mFile outDir dumpTok _ chkOnly ("--dump-ast" : rest) =
+  parseFileOpts mFile outDir dumpTok True chkOnly rest
+parseFileOpts mFile outDir dumpTok dumpAst _ ("--check-only" : rest) =
+  parseFileOpts mFile outDir dumpTok dumpAst True rest
+parseFileOpts _ _ _ _ _ ("-h" : _) = Right CmdHelp
+parseFileOpts _ _ _ _ _ ("--help" : _) = Right CmdHelp
+parseFileOpts mFile outDir dumpTok dumpAst chkOnly (arg : rest)
+  | take 1 arg == "-" = Left ("Unknown option: " ++ arg ++ "\n\n" ++ usageText)
+  | otherwise = case mFile of
+      Just _  -> Left ("Multiple input files specified: " ++ arg ++ "\n\n" ++ usageText)
+      Nothing -> parseFileOpts (Just arg) outDir dumpTok dumpAst chkOnly rest
 
 usageText :: String
 usageText = unlines
@@ -46,10 +76,15 @@ usageText = unlines
   , "Supports: DFA, NFA, Regex, Mealy, CFG (CNF/CYK), PDA, Turing Machine, PCP, 3SAT, 3SAT<=CLIQUE"
   , ""
   , "Usage:"
-  , "  tuskell <program.tsk> [options]"
+  , "  tuskell                         Start the interactive Tuskell REPL"
+  , "  tuskell <program.tsk> [options] Compile and run a single .tsk file"
+  , "  tuskell new <name>              Create a structured project (src/, tests/, out/logs/, out/images/)"
+  , "  tuskell run [project-dir]       Run src/main.tsk with separated out/logs/ and out/images/"
+  , "  tuskell check [project-dir]     Run static & undecidability checks on src/main.tsk"
+  , "  tuskell test [project-dir]      Run all .tsk files in tests/"
   , ""
-  , "Options:"
-  , "  --out <dir>       Output directory for .dot, .png, and .log files (default: out)"
+  , "Options (single-file / REPL mode):"
+  , "  --out <dir>       Output directory (default: out)"
   , "  --dump-tokens     Print lexer token stream"
   , "  --dump-ast        Print parsed Abstract Syntax Tree"
   , "  --check-only      Run lexer, parser, and semantic/undecidability checks only"
@@ -60,55 +95,26 @@ main :: IO ()
 main = do
   setLocaleEncoding utf8
   args <- getArgs
-  opts <- case parseArgs args of
+  cmd <- case parseCommand args of
     Left err -> hPutStrLn stderr err >> exitFailure
-    Right o  -> return o
-  when (optHelp opts) $ do
-    putStr usageText
-    exitSuccess
-  srcPath <- case optFile opts of
-    Just p  -> return p
-    Nothing -> hPutStrLn stderr usageText >> exitFailure
-
-  srcRes <- try (do s <- readFile srcPath; _ <- evaluate (length s); return s) :: IO (Either IOException String)
-  src <- case srcRes of
-    Left ex -> hPutStrLn stderr ("I/O error reading '" ++ srcPath ++ "': " ++ show ex) >> exitFailure
-    Right s -> return s
-  putStrLn $ "=== Tuskell Compiler: " ++ srcPath ++ " ==="
-
-  -- Phase 1: Lexer
-  tokens <- case tokenize src of
-    Left err -> hPutStrLn stderr err >> exitFailure
-    Right ts -> return ts
-  when (optDumpTokens opts) $ do
-    putStrLn "--- TOKENS ---"
-    mapM_ print tokens
-
-  -- Phase 2: Parser
-  ast <- case parseProgram tokens of
-    Left err -> hPutStrLn stderr err >> exitFailure
-    Right p  -> return p
-  when (optDumpAST opts) $ do
-    putStrLn "--- AST ---"
-    mapM_ print ast
-
-  -- Phase 3: Semantic Analysis, Type Checking & Sipser Undecidability Enforcement
-  let diags = checkProgram ast
-  mapM_ (putStrLn . formatDiagnostic) diags
-  when (hasErrors diags) $ do
-    hPutStrLn stderr "Compilation aborted due to semantic / type / undecidability errors."
-    exitFailure
-
-  if optCheckOnly opts
-    then do
-      putStrLn "Semantic, type & decidability checks passed with 0 errors."
-      exitSuccess
-    else do
-      -- Phase 4: Execution, Graphviz DOT/PNG, Trace Logging & Complexity Profiling
-      evalRes <- try (evalProgram (optOutDir opts) ast) :: IO (Either IOException EvalResult)
-      case evalRes of
-        Left ex -> hPutStrLn stderr ("I/O error during execution: " ++ show ex) >> exitFailure
-        Right res ->
-          if erFailed res
-            then exitFailure
-            else exitSuccess
+    Right c  -> return c
+  case cmd of
+    CmdHelp -> putStr usageText >> exitSuccess
+    CmdRepl outDir -> runRepl (projectOutputPaths outDir) >> exitSuccess
+    CmdNew dir -> do
+      res <- initProject dir
+      case res of
+        Left err -> hPutStrLn stderr err >> exitFailure
+        Right () -> exitSuccess
+    CmdRun dir -> do
+      ok <- runProject dir False
+      if ok then exitSuccess else exitFailure
+    CmdCheck dir -> do
+      ok <- runProject dir True
+      if ok then exitSuccess else exitFailure
+    CmdTest dir -> do
+      ok <- testProject dir
+      if ok then exitSuccess else exitFailure
+    CmdFile srcPath outDir dumpTok dumpAst chkOnly -> do
+      ok <- compileAndRunFile srcPath (flatOutputPaths outDir) dumpTok dumpAst chkOnly
+      if ok then exitSuccess else exitFailure

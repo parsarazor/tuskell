@@ -13,6 +13,39 @@ A standalone compiler & formal computation engine written in **Haskell** (`.tsk`
 | **Ch. 5 & 6: Reducibility & Undecidability** | Compile-time static enforcement of undecidable operations ($EQ_{\text{CFG}}$, $EQ_{\text{PDA}}$, $E_{\text{TM}}$, $EQ_{\text{TM}}$, Rice's Theorem) & CFL non-closure (`!CFG`, `CFG & CFG`) + `pcp` (Post Correspondence Problem) solver |
 | **Ch. 7–10: Complexity & NP-Completeness** | `sat` (3SAT DPLL Solver + Poly-Time Verifier), `reduce F to clique` (Theorem 7.32 3SAT $\le_P$ CLIQUE + Graphviz graph), and `profile` (Time($n$) & Space($n$) profiler) |
 
+## Local Build, Interactive REPL & Project Workflow
+
+```bash
+# Build and run the regression test suite
+make build
+make test
+
+# Start the interactive REPL
+./build/tuskell
+
+# Scaffold a clean project separating code, logs, and images
+./build/tuskell new my_automata
+./build/tuskell run my_automata     # runs src/main.tsk -> out/logs/ and out/images/
+./build/tuskell check my_automata   # static & undecidability checks only
+./build/tuskell test my_automata    # runs all tests/*.tsk
+
+# Or run a single .tsk file directly
+./build/tuskell examples/sipser_full_tour.tsk --out ./out
+```
+
+Project layout created by `tuskell new <name>`:
+```text
+my_automata/
+├── tuskell.toml
+├── src/
+│   └── main.tsk      # Tuskell source code
+├── tests/
+│   └── basic.tsk     # Project test files
+└── out/
+    ├── logs/         # Session, trace, profile, PCP, and SAT logs
+    └── images/       # Graphviz .dot and .png diagrams
+```
+
 ## Quick Start with Docker (Zero Local Setup)
 
 ```bash

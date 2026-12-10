@@ -7,7 +7,9 @@ import Eval
 import Lexer
 import PDA
 import Parser
+import Project
 import Regex
+import Repl
 import Semantic
 import TM
 import Control.Exception (IOException, bracket, try)
@@ -80,6 +82,9 @@ main = do
     , ("SAT/CLIQUE: >20 vars skips exponential witness in polynomial time", testCliquePolyTimeGuard)
     , ("Eval: trace path traversal is rejected and nested relative path succeeds", testTracePaths)
     , ("Eval: trace path through symlinked parent directory is rejected", testTraceSymlinkReject)
+    , ("Project: new/run/check/test separates logs and images cleanly", testProjectWorkflow)
+    , ("Project: tuskell.toml parses single/double quotes and inline comments", testProjectTomlParsing)
+    , ("REPL: persistent multi-step state and error recovery", testReplSession)
     ]
 
 testCFGAlphaError :: IO TestResult
@@ -383,3 +388,92 @@ testTracePaths = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDir
         let ds = checkProgram ast
         unless (not (hasErrors ds)) (error "unexpected semantic error in test")
         evalProgram dir ast
+
+testProjectWorkflow :: IO TestResult
+testProjectWorkflow = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDir -> do
+  let projDir = baseDir </> "demo"
+  initRes <- initProject projDir
+  case initRes of
+    Left err -> return (Left ("initProject failed: " ++ err))
+    Right () -> do
+      checkOk <- runProject projDir True
+      runOk   <- runProject projDir False
+      testOk  <- testProject projDir
+      hasSessionLog <- doesFileExist (projDir </> "out" </> "logs" </> "session.log")
+      hasTraceLog   <- doesFileExist (projDir </> "out" </> "logs" </> "even_ones.log")
+      hasDrawDot    <- doesFileExist (projDir </> "out" </> "images" </> "EvenOnes.dot")
+      hasTraceDot   <- doesFileExist (projDir </> "out" </> "images" </> "even_ones_trace.dot")
+      hasNoDotInLog <- fmap not (doesFileExist (projDir </> "out" </> "logs" </> "EvenOnes.dot"))
+      return $ do
+        assertBool "tuskell check must succeed" checkOk
+        assertBool "tuskell run must succeed" runOk
+        assertBool "tuskell test must succeed" testOk
+        assertBool "session.log in out/logs/" hasSessionLog
+        assertBool "trace log in out/logs/" hasTraceLog
+        assertBool "diagram .dot in out/images/" hasDrawDot
+        assertBool "trace graph .dot in out/images/" hasTraceDot
+        assertBool "diagram .dot must not be in out/logs/" hasNoDotInLog
+
+testProjectTomlParsing :: IO TestResult
+testProjectTomlParsing = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDir -> do
+  let toml = unlines
+        [ "name = \"my_proj\" # project name"
+        , "entry = 'src/custom.tsk' # literal single-quoted path"
+        , "logs_dir = \"out/my_logs\" # inline comment"
+        , "images_dir = 'out/my_imgs'"
+        ]
+  writeFile (baseDir </> "tuskell.toml") toml
+  res <- loadProjectConfig baseDir
+  writeFile (baseDir </> "tuskell.toml") "entry = \"src\\q.tsk\"\n"
+  badEsc <- loadProjectConfig baseDir
+  writeFile (baseDir </> "tuskell.toml") "entry = src/lesson#2.tsk # trailing comment\n"
+  hashPath <- loadProjectConfig baseDir
+  let nonAsciiDir = baseDir </> "caf\233"
+  nonAsciiInit <- initProject nonAsciiDir
+  nonAsciiCfg  <- loadProjectConfig nonAsciiDir
+  return $ do
+    case res of
+      Left err  -> Left ("unexpected config error: " ++ err)
+      Right cfg -> do
+        assertEq "pcName" "my_proj" (pcName cfg)
+        assertEq "pcEntry" "src/custom.tsk" (pcEntry cfg)
+        assertEq "pcLogsDir" "out/my_logs" (pcLogsDir cfg)
+        assertEq "pcImagesDir" "out/my_imgs" (pcImagesDir cfg)
+    case badEsc of
+      Left _  -> Right ()
+      Right _ -> Left "unsupported escape in tuskell.toml must fail"
+    case hashPath of
+      Left err  -> Left ("unexpected hash path error: " ++ err)
+      Right cfg -> assertEq "unquoted hash path" "src/lesson#2.tsk" (pcEntry cfg)
+    case nonAsciiInit of
+      Left err -> Left ("non-ASCII initProject failed: " ++ err)
+      Right () -> case nonAsciiCfg of
+        Left err  -> Left ("non-ASCII loadProjectConfig failed: " ++ err)
+        Right cfg -> assertEq "non-ASCII pcName" "caf\233" (pcName cfg)
+
+testReplSession :: IO TestResult
+testReplSession = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDir -> do
+  let st0 = newReplState (projectOutputPaths (baseDir </> "out"))
+  (st1, ok1) <- evalReplSnippet st0 "alphabet Bin = 0 1"
+  (st2, ok2) <- evalReplSnippet st1 $ unlines
+    [ "dfa Even : Bin"
+    , "  start accept state q0 0->q0 1->q1"
+    , "  state q1 0->q1 1->q0"
+    ]
+  -- Invalid snippet (undefined machine) must fail and preserve previous environment
+  (st3, ok3) <- evalReplSnippet st2 "test Missing \"01\""
+  -- Failed assertion in a multi-declaration snippet must fail and not commit new definitions
+  (st3b, ok3b) <- evalReplSnippet st3 $ unlines
+    [ "let Temp = minimize(Even)"
+    , "assert empty(Temp)"
+    ]
+  (st4, ok4) <- evalReplSnippet st3b "test Even \"1010\""
+  let envLines = describeRTEnv (rsRT st4)
+  return $ do
+    assertBool "alphabet snippet succeeds" ok1
+    assertBool "multi-line dfa snippet succeeds" ok2
+    assertBool "invalid snippet fails" (not ok3)
+    assertBool "failed assertion snippet returns False" (not ok3b)
+    assertBool "failed assertion snippet does not commit Temp" (not (any ("Temp" `isInfixOf`) envLines))
+    assertBool "subsequent valid snippet still sees Even" ok4
+    assertBool "describeRTEnv lists Even" (any ("Even" `isInfixOf`) envLines)

@@ -30,7 +30,9 @@ library
     Lexer
     PDA
     Parser
+    Project
     Regex
+    Repl
     Semantic
     TM
     Trace
