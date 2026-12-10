@@ -45,7 +45,9 @@ evalReplSnippet st src
                   hPutStrLn stderr ("I/O error: " ++ show ex)
                   return (st, False)
                 Right rt' ->
-                  return (st { rsSem = sem', rsRT = rt' }, True)
+                  if rtEnvFailed rt'
+                    then return (st, False)
+                    else return (st { rsSem = sem', rsRT = rt' }, True)
 
 runRepl :: OutputPaths -> IO ()
 runRepl outPaths = do

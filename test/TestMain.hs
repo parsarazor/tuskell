@@ -424,11 +424,18 @@ testReplSession = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDi
     ]
   -- Invalid snippet (undefined machine) must fail and preserve previous environment
   (st3, ok3) <- evalReplSnippet st2 "test Missing \"01\""
-  (st4, ok4) <- evalReplSnippet st3 "test Even \"1010\""
+  -- Failed assertion in a multi-declaration snippet must fail and not commit new definitions
+  (st3b, ok3b) <- evalReplSnippet st3 $ unlines
+    [ "let Temp = minimize(Even)"
+    , "assert empty(Temp)"
+    ]
+  (st4, ok4) <- evalReplSnippet st3b "test Even \"1010\""
   let envLines = describeRTEnv (rsRT st4)
   return $ do
     assertBool "alphabet snippet succeeds" ok1
     assertBool "multi-line dfa snippet succeeds" ok2
     assertBool "invalid snippet fails" (not ok3)
+    assertBool "failed assertion snippet returns False" (not ok3b)
+    assertBool "failed assertion snippet does not commit Temp" (not (any ("Temp" `isInfixOf`) envLines))
     assertBool "subsequent valid snippet still sees Even" ok4
     assertBool "describeRTEnv lists Even" (any ("Even" `isInfixOf`) envLines)

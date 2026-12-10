@@ -5,6 +5,7 @@ module Eval
   , flatOutputPaths
   , projectOutputPaths
   , emptyRTEnv
+  , rtEnvFailed
   , describeRTEnv
   , evalProgram
   , evalProgramWithPaths
@@ -64,6 +65,9 @@ projectOutputPaths outDir = OutputPaths (outDir </> "logs") (outDir </> "images"
 
 emptyRTEnv :: RTEnv
 emptyRTEnv = RTEnv M.empty M.empty [] False
+
+rtEnvFailed :: RTEnv -> Bool
+rtEnvFailed = rtFailed
 
 describeRTEnv :: RTEnv -> [String]
 describeRTEnv env =
