@@ -83,6 +83,7 @@ main = do
     , ("Eval: trace path traversal is rejected and nested relative path succeeds", testTracePaths)
     , ("Eval: trace path through symlinked parent directory is rejected", testTraceSymlinkReject)
     , ("Project: new/run/check/test separates logs and images cleanly", testProjectWorkflow)
+    , ("Project: tuskell.toml parses single/double quotes and inline comments", testProjectTomlParsing)
     , ("REPL: persistent multi-step state and error recovery", testReplSession)
     ]
 
@@ -412,6 +413,24 @@ testProjectWorkflow = bracket createUniqueTempDir removeDirectoryRecursive $ \ba
         assertBool "diagram .dot in out/images/" hasDrawDot
         assertBool "trace graph .dot in out/images/" hasTraceDot
         assertBool "diagram .dot must not be in out/logs/" hasNoDotInLog
+
+testProjectTomlParsing :: IO TestResult
+testProjectTomlParsing = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDir -> do
+  let toml = unlines
+        [ "name = \"my_proj\" # project name"
+        , "entry = 'src/custom.tsk' # literal single-quoted path"
+        , "logs_dir = \"out/my_logs\" # inline comment"
+        , "images_dir = 'out/my_imgs'"
+        ]
+  writeFile (baseDir </> "tuskell.toml") toml
+  res <- loadProjectConfig baseDir
+  return $ case res of
+    Left err  -> Left ("unexpected config error: " ++ err)
+    Right cfg -> do
+      assertEq "pcName" "my_proj" (pcName cfg)
+      assertEq "pcEntry" "src/custom.tsk" (pcEntry cfg)
+      assertEq "pcLogsDir" "out/my_logs" (pcLogsDir cfg)
+      assertEq "pcImagesDir" "out/my_imgs" (pcImagesDir cfg)
 
 testReplSession :: IO TestResult
 testReplSession = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDir -> do

@@ -157,8 +157,9 @@ parseProjectConfig root content =
            else case break (== '=') line of
              (kRaw, '=' : vRaw) ->
                let k = trim kRaw
-                   v = unquote (trim vRaw)
-               in applyKey ln k v cfg
+               in case parseTomlValue (trim vRaw) of
+                    Left err -> Left ("tuskell.toml line " ++ show ln ++ ": " ++ err)
+                    Right v  -> applyKey ln k v cfg
              _ -> Left ("Invalid line " ++ show ln ++ " in tuskell.toml: " ++ raw)
 
     applyKey ln k v cfg = case k of
@@ -264,10 +265,33 @@ testProject root = do
 trim :: String -> String
 trim = dropWhile isSpace . reverse . dropWhile isSpace . reverse
 
-unquote :: String -> String
-unquote s
-  | length s >= 2 && head s == '"' && last s == '"' = init (tail s)
-  | otherwise = s
+parseTomlValue :: String -> Either String String
+parseTomlValue ('"' : rest) = goDouble rest ""
+  where
+    goDouble [] _ = Left "unterminated double-quoted string"
+    goDouble ('\\' : c : cs) acc =
+      let ch = case c of
+                 'n'  -> '\n'
+                 't'  -> '\t'
+                 'r'  -> '\r'
+                 '"'  -> '"'
+                 '\\' -> '\\'
+                 _    -> c
+      in goDouble cs (ch : acc)
+    goDouble ('"' : cs) acc = checkTrailing (trim cs) (reverse acc)
+    goDouble (c : cs) acc   = goDouble cs (c : acc)
+parseTomlValue ('\'' : rest) = case break (== '\'') rest of
+  (_, [])        -> Left "unterminated single-quoted string"
+  (val, '\'' : cs) -> checkTrailing (trim cs) val
+  _              -> Left "unterminated single-quoted string"
+parseTomlValue s =
+  let bare = trim (takeWhile (/= '#') s)
+  in Right bare
+
+checkTrailing :: String -> String -> Either String String
+checkTrailing "" val = Right val
+checkTrailing ('#' : _) val = Right val
+checkTrailing extra _ = Left ("unexpected trailing characters after string: " ++ extra)
 
 stripTrailingSlash :: FilePath -> FilePath
 stripTrailingSlash p =
