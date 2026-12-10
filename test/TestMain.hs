@@ -74,6 +74,7 @@ main = do
     , ("CFG/PDA: to_pda isolates terminals, nonterminals, and '$' sentinel", testCfgToPdaNoCollision)
     , ("PDA: stack deeper than 64 symbols does not falsely reject", testPdaDeepStack)
     , ("TM: deterministic left move at cell 0 stays at 0 (Sipser)", testTMLeftBoundary)
+    , ("TM: deterministic trace records all steps beyond 400", testTMDetTraceFullLog)
     , ("TM: nondeterministic looping branch times out instead of rejecting", testNTMLoopTimeout)
     , ("TM: nondeterministic cross-branch cycle times out instead of rejecting", testNTMCrossBranchCycleTimeout)
     , ("TM: nondeterministic converging halting branches reject (no false timeout)", testNTMConvergingReject)
@@ -220,6 +221,20 @@ testTMLeftBoundary = return $ do
       res = runTM 20 tm "a"
   assertEq "head moving L from cell 0 stays at 0" TMAccept (tmrVerdict res)
   assertEq "accepts in 2 steps" 2 (tmrSteps res)
+
+testTMDetTraceFullLog :: IO TestResult
+testTMDetTraceFullLog = return $ do
+  -- Deterministic TM scans 600 'a's then accepts on blank (601 steps total).
+  let tm = TM (S.singleton 'a') 0 (S.singleton 1) (S.singleton 2)
+             (M.fromList
+               [ ((0, 'a'), [TMTrans 'a' TMR 0])
+               , ((0, '_'), [TMTrans '_' TMS 1])
+               ])
+             (M.fromList [(0,"q0"),(1,"qacc"),(2,"qrej")])
+      res = runTM 1000 tm (replicate 600 'a')
+  assertEq "verdict is TMAccept" TMAccept (tmrVerdict res)
+  assertEq "step count is 601" 601 (tmrSteps res)
+  assertEq "trace records all 601 steps without 400-step cap" 601 (length (tmrTrace res))
 
 testNTMLoopTimeout :: IO TestResult
 testNTMLoopTimeout = return $ do

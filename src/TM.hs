@@ -112,8 +112,6 @@ runDetTM stepLimit tm inp =
   let initTape = M.fromList (zip [0..] inp)
   in go 0 (tmStart tm) 0 initTape (S.singleton 0) [] (S.singleton (tmStart tm)) S.empty
   where
-    maxRecorded = 400
-
     go steps q hd tape cells revLog visN visE
       | S.member q (tmAccept tm) =
           TMRunResult TMAccept steps (S.size cells) (extractCleanTape tape) (reverse revLog) visN visE
@@ -132,8 +130,7 @@ runDetTM stepLimit tm inp =
                      visN'   = S.insert nxt visN
                      visE'   = S.insert (q, nxt) visE
                      step    = TMStep (steps + 1) q nxt ch (tmtWrite tr) (tmtDir tr) hd' (renderTape tape' hd')
-                     revLog' = if steps < maxRecorded then step : revLog else revLog
-                 in go (steps + 1) nxt hd' tape' cells' revLog' visN' visE'
+                 in go (steps + 1) nxt hd' tape' cells' (step : revLog) visN' visE'
                _ ->
                  TMRunResult TMReject steps (S.size cells) (extractCleanTape tape) (reverse revLog) visN visE
 
