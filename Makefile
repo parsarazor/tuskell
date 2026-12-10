@@ -1,13 +1,12 @@
 GHC     ?= ghc
-GHC_PKG ?= ghc-pkg
 BUILD   ?= build
 BIN     := $(BUILD)/tuskell
 TESTBIN := $(BUILD)/tuskell-test
 PREFIX  ?= /usr/local
 
 # Auto-detect dynamic-only GHC installations (e.g. Arch Linux without ghc-static)
-BASE_IMPORT_DIR := $(shell $(GHC_PKG) field base import-dirs --simple-output 2>/dev/null | awk '{print $$1}')
-GHC_DYNAMIC ?= $(shell if [ -n "$(BASE_IMPORT_DIR)" ] && [ ! -f "$(BASE_IMPORT_DIR)/Prelude.hi" ] && [ -f "$(BASE_IMPORT_DIR)/Prelude.dyn_hi" ]; then echo -dynamic; fi)
+GHC_LIBDIR := $(shell $(GHC) --print-libdir 2>/dev/null)
+GHC_DYNAMIC ?= $(shell if [ -n "$(GHC_LIBDIR)" ] && [ -z "$$(find "$(GHC_LIBDIR)" -name Prelude.hi -print -quit 2>/dev/null)" ] && [ -n "$$(find "$(GHC_LIBDIR)" -name Prelude.dyn_hi -print -quit 2>/dev/null)" ]; then echo -dynamic; fi)
 
 GHCFLAGS := --make $(GHC_DYNAMIC) -O2 -Wall -Wno-unused-imports -Werror -isrc -outputdir $(BUILD)/obj
 TESTFLAGS := --make $(GHC_DYNAMIC) -Wall -Wno-unused-imports -Werror -isrc -outputdir $(BUILD)/test-obj
