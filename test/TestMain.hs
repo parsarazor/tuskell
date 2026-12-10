@@ -10,12 +10,15 @@ import Parser
 import Regex
 import Semantic
 import TM
+import Control.Exception (IOException, bracket, try)
 import Control.Monad (unless)
 import Data.List (isInfixOf)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
-import System.Directory (doesFileExist, removeDirectoryRecursive)
+import System.CPUTime (getCPUTime)
+import System.Directory (createDirectory, doesFileExist, getTemporaryDirectory, removeDirectoryRecursive)
 import System.Exit (exitFailure, exitSuccess)
+import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr)
 
 type TestResult = Either String ()
@@ -314,9 +317,22 @@ testCliquePolyTimeGuard = return $ do
   assertEq "k equals number of clauses" 25 (crK red)
   assertEq "node count is 3*25" 75 (length (crNodes red))
 
+createUniqueTempDir :: IO FilePath
+createUniqueTempDir = do
+  tmp <- getTemporaryDirectory
+  go tmp (0 :: Int)
+  where
+    go tmp n = do
+      t <- getCPUTime
+      let dir = tmp </> ("tuskell-test-" ++ show t ++ "-" ++ show n)
+      res <- try (createDirectory dir) :: IO (Either IOException ())
+      case res of
+        Right () -> return dir
+        Left _   -> go tmp (n + 1)
+
 testTracePaths :: IO TestResult
-testTracePaths = do
-  let outDir = "/tmp/tuskell-test-trace"
+testTracePaths = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDir -> do
+  let outDir = baseDir </> "out"
       badSrc = unlines
         [ "alphabet A = a"
         , "dfa D : A"
@@ -331,9 +347,8 @@ testTracePaths = do
         ]
   r1 <- evalSrc outDir badSrc
   r2 <- evalSrc outDir okSrc
-  existsNested <- doesFileExist (outDir ++ "/nested/ok.log")
-  existsEscape <- doesFileExist "/tmp/escape.log"
-  removeDirectoryRecursive outDir
+  existsNested <- doesFileExist (outDir </> "nested" </> "ok.log")
+  existsEscape <- doesFileExist (baseDir </> "escape.log")
   return $ do
     assertBool "traversal trace must fail" (erFailed r1)
     assertBool "escaped file must not exist" (not existsEscape)
