@@ -90,12 +90,24 @@ initProject targetDir
 starterToml :: String -> String
 starterToml projName = unlines
   [ "# Tuskell project configuration"
-  , "name = " ++ show projName
+  , "name = " ++ formatTomlString projName
   , "entry = \"src/main.tsk\""
   , "tests_dir = \"tests\""
   , "logs_dir = \"out/logs\""
   , "images_dir = \"out/images\""
   ]
+
+formatTomlString :: String -> String
+formatTomlString s = "\"" ++ concatMap esc s ++ "\""
+  where
+    esc '"'  = "\\\""
+    esc '\\' = "\\\\"
+    esc '\n' = "\\n"
+    esc '\r' = "\\r"
+    esc '\t' = "\\t"
+    esc '\b' = "\\b"
+    esc '\f' = "\\f"
+    esc c    = [c]
 
 starterMain :: String -> String
 starterMain projName = unlines

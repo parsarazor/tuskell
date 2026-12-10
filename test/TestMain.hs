@@ -428,6 +428,9 @@ testProjectTomlParsing = bracket createUniqueTempDir removeDirectoryRecursive $ 
   badEsc <- loadProjectConfig baseDir
   writeFile (baseDir </> "tuskell.toml") "entry = src/lesson#2.tsk # trailing comment\n"
   hashPath <- loadProjectConfig baseDir
+  let nonAsciiDir = baseDir </> "caf\233"
+  nonAsciiInit <- initProject nonAsciiDir
+  nonAsciiCfg  <- loadProjectConfig nonAsciiDir
   return $ do
     case res of
       Left err  -> Left ("unexpected config error: " ++ err)
@@ -442,6 +445,11 @@ testProjectTomlParsing = bracket createUniqueTempDir removeDirectoryRecursive $ 
     case hashPath of
       Left err  -> Left ("unexpected hash path error: " ++ err)
       Right cfg -> assertEq "unquoted hash path" "src/lesson#2.tsk" (pcEntry cfg)
+    case nonAsciiInit of
+      Left err -> Left ("non-ASCII initProject failed: " ++ err)
+      Right () -> case nonAsciiCfg of
+        Left err  -> Left ("non-ASCII loadProjectConfig failed: " ++ err)
+        Right cfg -> assertEq "non-ASCII pcName" "caf\233" (pcName cfg)
 
 testReplSession :: IO TestResult
 testReplSession = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDir -> do
