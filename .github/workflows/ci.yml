@@ -24,3 +24,17 @@ jobs:
           make build
           make test
           make examples
+
+  docker-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and smoke-test Docker image
+        run: |
+          docker build -t tuskell .
+          mkdir -p docker-out
+          docker run --rm -v "$PWD/docker-out:/out" tuskell examples/sipser_full_tour.tsk --out /out
+          test -f docker-out/ch3_tm_aabbcc.log
+          test -f docker-out/AnBnCn_profile.log
+          docker run --rm tuskell --help
