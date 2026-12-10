@@ -198,7 +198,8 @@ tm AnBnCn : ABC
   reject state qrej
 ```
 
-### PCP, 3SAT, and 3SAT $\le_P$ CLIQUE
+### PCP, SAT (CNF), and SAT $\le_P$ CLIQUE
+`sat` supports general CNF clauses (including 3SAT); `reduce F to clique` builds the Theorem 7.32 clique reduction graph.
 ```tuskell
 pcp SipserPCP
   tile b/ca
@@ -224,7 +225,10 @@ test EvenOnes "1010"
 test Times3 "10100" -> "11110"           // expected output check for Mealy
 run AnBnCn "aabbcc" limit 5000           // optional step limit for PDA/TM
 
-// Decidable property assertions (undecidable ones fail at compile time)
+// Membership & decidable property assertions (fail with non-zero exit code on mismatch)
+assert accepts(EvenOnes, "1010")
+assert rejects(EvenOnes, "100")
+assert accepts(AnBnCn, "aabbcc") limit 5000
 assert equiv(R, EndsWith01)
 assert empty(D & !D)
 assert nonempty(EvenOnes)

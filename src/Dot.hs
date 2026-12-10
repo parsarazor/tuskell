@@ -40,23 +40,24 @@ dfaToDot title hiNodes hiEdges d = unlines $
   , "  edge [fontname=\"Helvetica\", fontsize=10];"
   , "  __start [shape=point, width=0.1];"
   ] ++ map nodeLine states ++
-  [ "  __start -> " ++ qname (dStart d) ++ ";" ] ++
+  [ "  __start -> " ++ nodeId (dStart d) ++ ";" ] ++
   map edgeLine grouped ++
   [ "}" ]
   where
-    sname s = M.findWithDefault ("q" ++ show s) s (dNames d)
-    qname s = quote (sname s)
-    states  = S.toList (dfaAllStates d)
+    sname s  = M.findWithDefault ("q" ++ show s) s (dNames d)
+    nodeId s = "s" ++ show s
+    states   = S.toList (dfaAllStates d)
 
     nodeLine s =
-      let shapeAttr = if S.member s (dAccept d) then ["shape=doublecircle"] else ["shape=circle"]
+      let lblAttr   = "label=" ++ quote (sname s)
+          shapeAttr = if S.member s (dAccept d) then ["shape=doublecircle"] else ["shape=circle"]
           hiAttr
             | S.member s hiNodes =
                 ["style=filled", "fillcolor=\"#fee2e2\"", "color=\"#dc2626\"", "penwidth=2.2"]
             | dDead d == Just s =
                 ["style=dashed", "color=\"#888888\"", "fontcolor=\"#888888\""]
             | otherwise = []
-      in "  " ++ qname s ++ " [" ++ intercalate ", " (shapeAttr ++ hiAttr) ++ "];"
+      in "  " ++ nodeId s ++ " [" ++ intercalate ", " (lblAttr : shapeAttr ++ hiAttr) ++ "];"
 
     grouped = M.toList $ M.fromListWith (flip (++))
       [ ((s, t), [[a]]) | ((s, a), t) <- M.toList (dTrans d) ]
@@ -68,7 +69,7 @@ dfaToDot title hiNodes hiEdges d = unlines $
                   else if dDead d == Just t
                     then ["style=dashed", "color=\"#888888\"", "fontcolor=\"#888888\""]
                     else []
-      in "  " ++ qname s ++ " -> " ++ qname t ++ " [" ++ intercalate ", " (lbl : hi) ++ "];"
+      in "  " ++ nodeId s ++ " -> " ++ nodeId t ++ " [" ++ intercalate ", " (lbl : hi) ++ "];"
 
 nfaToDot :: String -> S.Set Int -> S.Set (Int, Int) -> NFA -> String
 nfaToDot title hiNodes hiEdges n = unlines $
@@ -79,20 +80,21 @@ nfaToDot title hiNodes hiEdges n = unlines $
   , "  edge [fontname=\"Helvetica\", fontsize=10];"
   , "  __start [shape=point, width=0.1];"
   ] ++ map nodeLine states ++
-  [ "  __start -> " ++ qname (nStart n) ++ ";" ] ++
+  [ "  __start -> " ++ nodeId (nStart n) ++ ";" ] ++
   map edgeLine grouped ++
   [ "}" ]
   where
-    sname s = M.findWithDefault ("q" ++ show s) s (nNames n)
-    qname s = quote (sname s)
-    states  = S.toList (nfaAllStates n)
+    sname s  = M.findWithDefault ("q" ++ show s) s (nNames n)
+    nodeId s = "s" ++ show s
+    states   = S.toList (nfaAllStates n)
 
     nodeLine s =
-      let shapeAttr = if S.member s (nAccept n) then ["shape=doublecircle"] else ["shape=circle"]
+      let lblAttr   = "label=" ++ quote (sname s)
+          shapeAttr = if S.member s (nAccept n) then ["shape=doublecircle"] else ["shape=circle"]
           hiAttr = if S.member s hiNodes
                      then ["style=filled", "fillcolor=\"#fee2e2\"", "color=\"#dc2626\"", "penwidth=2.2"]
                      else []
-      in "  " ++ qname s ++ " [" ++ intercalate ", " (shapeAttr ++ hiAttr) ++ "];"
+      in "  " ++ nodeId s ++ " [" ++ intercalate ", " (lblAttr : shapeAttr ++ hiAttr) ++ "];"
 
     targets =
       [ (s, t, mSym)
@@ -107,7 +109,7 @@ nfaToDot title hiNodes hiEdges n = unlines $
           hi  = if S.member (s, t) hiEdges
                   then ["color=\"#dc2626\"", "fontcolor=\"#dc2626\"", "penwidth=2.2"]
                   else []
-      in "  " ++ qname s ++ " -> " ++ qname t ++ " [" ++ intercalate ", " (lbl : hi) ++ "];"
+      in "  " ++ nodeId s ++ " -> " ++ nodeId t ++ " [" ++ intercalate ", " (lbl : hi) ++ "];"
 
 mealyToDot :: String -> S.Set Int -> S.Set (Int, Int) -> Mealy -> String
 mealyToDot title hiNodes hiEdges m = unlines $
@@ -118,19 +120,20 @@ mealyToDot title hiNodes hiEdges m = unlines $
   , "  edge [fontname=\"Helvetica\", fontsize=10];"
   , "  __start [shape=point, width=0.1];"
   ] ++ map nodeLine states ++
-  [ "  __start -> " ++ qname (mStart m) ++ ";" ] ++
+  [ "  __start -> " ++ nodeId (mStart m) ++ ";" ] ++
   map edgeLine grouped ++
   [ "}" ]
   where
-    sname s = M.findWithDefault ("q" ++ show s) s (mNames m)
-    qname s = quote (sname s)
-    states  = S.toList (mealyAllStates m)
+    sname s  = M.findWithDefault ("q" ++ show s) s (mNames m)
+    nodeId s = "s" ++ show s
+    states   = S.toList (mealyAllStates m)
 
     nodeLine s =
-      let hiAttr = if S.member s hiNodes
-                     then ["style=filled", "fillcolor=\"#fee2e2\"", "color=\"#dc2626\"", "penwidth=2.2"]
-                     else []
-      in "  " ++ qname s ++ " [" ++ intercalate ", " ("shape=circle" : hiAttr) ++ "];"
+      let lblAttr = "label=" ++ quote (sname s)
+          hiAttr  = if S.member s hiNodes
+                      then ["style=filled", "fillcolor=\"#fee2e2\"", "color=\"#dc2626\"", "penwidth=2.2"]
+                      else []
+      in "  " ++ nodeId s ++ " [" ++ intercalate ", " (lblAttr : "shape=circle" : hiAttr) ++ "];"
 
     fmtIO a outStr = [a] ++ "/" ++ (if null outStr then "ε" else outStr)
     grouped = M.toList $ M.fromListWith (flip (++))
@@ -141,7 +144,7 @@ mealyToDot title hiNodes hiEdges m = unlines $
           hi  = if S.member (s, t) hiEdges
                   then ["color=\"#dc2626\"", "fontcolor=\"#dc2626\"", "penwidth=2.2"]
                   else []
-      in "  " ++ qname s ++ " -> " ++ qname t ++ " [" ++ intercalate ", " (lbl : hi) ++ "];"
+      in "  " ++ nodeId s ++ " -> " ++ nodeId t ++ " [" ++ intercalate ", " (lbl : hi) ++ "];"
 
 pdaToDot :: String -> S.Set Int -> S.Set (Int, Int) -> PDA -> String
 pdaToDot title hiNodes hiEdges pda = unlines $
@@ -152,20 +155,21 @@ pdaToDot title hiNodes hiEdges pda = unlines $
   , "  edge [fontname=\"Helvetica\", fontsize=9];"
   , "  __start [shape=point, width=0.1];"
   ] ++ map nodeLine states ++
-  [ "  __start -> " ++ qname (pStart pda) ++ ";" ] ++
+  [ "  __start -> " ++ nodeId (pStart pda) ++ ";" ] ++
   map edgeLine grouped ++
   [ "}" ]
   where
-    sname s = M.findWithDefault ("q" ++ show s) s (pNames pda)
-    qname s = quote (sname s)
-    states  = S.toList (pdaAllStates pda)
+    sname s  = M.findWithDefault ("q" ++ show s) s (pNames pda)
+    nodeId s = "s" ++ show s
+    states   = S.toList (pdaAllStates pda)
 
     nodeLine s =
-      let sh = if S.member s (pAccept pda) then ["shape=doublecircle"] else ["shape=circle"]
-          hi = if S.member s hiNodes
-                 then ["style=filled", "fillcolor=\"#fee2e2\"", "color=\"#dc2626\"", "penwidth=2.2"]
-                 else []
-      in "  " ++ qname s ++ " [" ++ intercalate ", " (sh ++ hi) ++ "];"
+      let lbl = "label=" ++ quote (sname s)
+          sh  = if S.member s (pAccept pda) then ["shape=doublecircle"] else ["shape=circle"]
+          hi  = if S.member s hiNodes
+                  then ["style=filled", "fillcolor=\"#fee2e2\"", "color=\"#dc2626\"", "penwidth=2.2"]
+                  else []
+      in "  " ++ nodeId s ++ " [" ++ intercalate ", " (lbl : sh ++ hi) ++ "];"
 
     fmtTr tr =
       maybe "ε" (:[]) (ptIn tr) ++ ", "
@@ -183,7 +187,7 @@ pdaToDot title hiNodes hiEdges pda = unlines $
           hi  = if S.member (s, t) hiEdges
                   then ["color=\"#dc2626\"", "fontcolor=\"#dc2626\"", "penwidth=2.2"]
                   else []
-      in "  " ++ qname s ++ " -> " ++ qname t ++ " [" ++ intercalate ", " (lbl : hi) ++ "];"
+      in "  " ++ nodeId s ++ " -> " ++ nodeId t ++ " [" ++ intercalate ", " (lbl : hi) ++ "];"
 
 tmToDot :: String -> S.Set Int -> S.Set (Int, Int) -> TM -> String
 tmToDot title hiNodes hiEdges tm = unlines $
@@ -194,23 +198,24 @@ tmToDot title hiNodes hiEdges tm = unlines $
   , "  edge [fontname=\"Helvetica\", fontsize=9];"
   , "  __start [shape=point, width=0.1];"
   ] ++ map nodeLine states ++
-  [ "  __start -> " ++ qname (tmStart tm) ++ ";" ] ++
+  [ "  __start -> " ++ nodeId (tmStart tm) ++ ";" ] ++
   map edgeLine grouped ++
   [ "}" ]
   where
-    sname s = M.findWithDefault ("q" ++ show s) s (tmNames tm)
-    qname s = quote (sname s)
-    states  = S.toList (tmAllStates tm)
+    sname s  = M.findWithDefault ("q" ++ show s) s (tmNames tm)
+    nodeId s = "s" ++ show s
+    states   = S.toList (tmAllStates tm)
 
     nodeLine s =
-      let sh
+      let lbl = "label=" ++ quote (sname s)
+          sh
             | S.member s (tmAccept tm) = ["shape=doublecircle"]
             | S.member s (tmReject tm) = ["shape=box", "style=dashed"]
             | otherwise                = ["shape=circle"]
           hi = if S.member s hiNodes
                  then ["style=filled", "fillcolor=\"#fee2e2\"", "color=\"#dc2626\"", "penwidth=2.2"]
                  else []
-      in "  " ++ qname s ++ " [" ++ intercalate ", " (sh ++ hi) ++ "];"
+      in "  " ++ nodeId s ++ " [" ++ intercalate ", " (lbl : sh ++ hi) ++ "];"
 
     fmtDir TML = "L"
     fmtDir TMR = "R"
@@ -229,7 +234,7 @@ tmToDot title hiNodes hiEdges tm = unlines $
           hi  = if S.member (s, t) hiEdges
                   then ["color=\"#dc2626\"", "fontcolor=\"#dc2626\"", "penwidth=2.2"]
                   else []
-      in "  " ++ qname s ++ " -> " ++ qname t ++ " [" ++ intercalate ", " (lbl : hi) ++ "];"
+      in "  " ++ nodeId s ++ " -> " ++ nodeId t ++ " [" ++ intercalate ", " (lbl : hi) ++ "];"
 
 parseTreeToDot :: String -> ParseTree -> String
 parseTreeToDot title tree = unlines $

@@ -3,6 +3,7 @@ module Semantic
   , Diagnostic(..)
   , SemEnv
   , emptySemEnv
+  , emptyReplSemEnv
   , formatDiagnostic
   , hasErrors
   , checkProgram
@@ -46,13 +47,14 @@ data StaticType
   deriving (Eq, Show)
 
 data SemEnv = SemEnv
-  { seAlphas :: M.Map String (S.Set Char)
-  , seVars   :: M.Map String StaticType
-  , seDiags  :: [Diagnostic]
+  { seAlphas    :: M.Map String (S.Set Char)
+  , seVars      :: M.Map String StaticType
+  , seDiags     :: [Diagnostic]
+  , seAllowRedef :: Bool
   }
 
 emptyEnv :: SemEnv
-emptyEnv = SemEnv M.empty M.empty []
+emptyEnv = SemEnv M.empty M.empty [] False
 
 addDiag :: Line -> DiagLevel -> String -> SemEnv -> SemEnv
 addDiag ln lvl msg env = env { seDiags = seDiags env ++ [Diagnostic ln lvl msg] }
@@ -83,6 +85,9 @@ inputAlphaOf TSAT_T         = Nothing
 emptySemEnv :: SemEnv
 emptySemEnv = emptyEnv
 
+emptyReplSemEnv :: SemEnv
+emptyReplSemEnv = emptyEnv { seAllowRedef = True }
+
 checkProgram :: Program -> [Diagnostic]
 checkProgram decls = snd (checkProgramFrom emptySemEnv decls)
 
@@ -105,7 +110,7 @@ checkDecl env (DAlphabet ln mName syms) =
 checkDecl env (DMachine ln kind mname mInAlpha mOutAlpha states) =
   let inKey  = maybe defaultAlphaKey id mInAlpha
       outKey = maybe inKey id mOutAlpha
-      env0 = if M.member mname (seVars env)
+      env0 = if not (seAllowRedef env) && M.member mname (seVars env)
                then addDiag ln DError ("Redefinition of machine '" ++ mname ++ "'") env
                else env
       (mInSet, env1) = case M.lookup inKey (seAlphas env0) of
@@ -191,7 +196,7 @@ checkDecl env (DMachine ln kind mname mInAlpha mOutAlpha states) =
   in env6 { seVars = M.insert mname staticTy (seVars env6) }
 
 checkDecl env (DCFG ln gname mAlpha rules) =
-  let env0 = if M.member gname (seVars env)
+  let env0 = if not (seAllowRedef env) && M.member gname (seVars env)
                then addDiag ln DError ("Redefinition of '" ++ gname ++ "'") env
                else env
       (mAlphaSet, env1) = case M.lookup aKey (seAlphas env0) of
@@ -217,13 +222,13 @@ checkDecl env (DCFG ln gname mAlpha rules) =
         e (concat (crAlts rule))
 
 checkDecl env (DPCP ln name _) =
-  let env0 = if M.member name (seVars env)
+  let env0 = if not (seAllowRedef env) && M.member name (seVars env)
                then addDiag ln DError ("Redefinition of '" ++ name ++ "'") env
                else env
   in env0 { seVars = M.insert name TPCP_T (seVars env0) }
 
 checkDecl env (DSAT ln name _) =
-  let env0 = if M.member name (seVars env)
+  let env0 = if not (seAllowRedef env) && M.member name (seVars env)
                then addDiag ln DError ("Redefinition of '" ++ name ++ "'") env
                else env
   in env0 { seVars = M.insert name TSAT_T (seVars env0) }
@@ -279,6 +284,8 @@ checkDecl env (DAssert ln akind) = case akind of
            addDiag ln DError
              ("Type error: infinite() currently supports DFA/NFA, got " ++ typeLabel ty) env1
          Nothing -> env1
+  AAccepts e inp _ -> checkMembershipAssert ln "accepts()" e inp env
+  ARejects e inp _ -> checkMembershipAssert ln "rejects()" e inp env
 
 checkDecl env (DDraw _ expr _) =
   snd (checkExpr env expr)
@@ -636,3 +643,17 @@ checkBinarySetOp ln opName e1 e2 env =
       (Nothing, addDiag ln DError "Closure error (Sipser Chapter 2): Context-Free Languages are NOT closed under intersection '&'" e)
     mealyErr e =
       (Nothing, addDiag ln DError ("Type error: operator '" ++ opName ++ "' is for DFA/NFA sets, not Mealy machines (use '>>' for composition)") e)
+
+checkMembershipAssert :: Line -> String -> Expr -> String -> SemEnv -> SemEnv
+checkMembershipAssert ln opName expr inp env =
+  let (mTy, env1) = checkExpr env expr
+  in case mTy of
+       Just (TDFA_T _) -> checkInputChars ln mTy inp env1
+       Just (TNFA_T _) -> checkInputChars ln mTy inp env1
+       Just (TCFG_T _) -> checkInputChars ln mTy inp env1
+       Just (TPDA_T _) -> checkInputChars ln mTy inp env1
+       Just (TTM_T _)  -> checkInputChars ln mTy inp env1
+       Just ty ->
+         addDiag ln DError
+           ("Type error: " ++ opName ++ " requires DFA/NFA/CFG/PDA/TM, got " ++ typeLabel ty) env1
+       Nothing -> env1
