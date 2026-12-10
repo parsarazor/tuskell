@@ -1,9 +1,12 @@
 module Semantic
   ( DiagLevel(..)
   , Diagnostic(..)
+  , SemEnv
+  , emptySemEnv
   , formatDiagnostic
   , hasErrors
   , checkProgram
+  , checkProgramFrom
   ) where
 
 import AST
@@ -77,8 +80,16 @@ inputAlphaOf (TTM_T a)      = Just a
 inputAlphaOf TPCP_T         = Nothing
 inputAlphaOf TSAT_T         = Nothing
 
+emptySemEnv :: SemEnv
+emptySemEnv = emptyEnv
+
 checkProgram :: Program -> [Diagnostic]
-checkProgram decls = seDiags (foldl' checkDecl emptyEnv decls)
+checkProgram decls = snd (checkProgramFrom emptySemEnv decls)
+
+checkProgramFrom :: SemEnv -> Program -> (SemEnv, [Diagnostic])
+checkProgramFrom env decls =
+  let res = foldl' checkDecl (env { seDiags = [] }) decls
+  in (res { seDiags = [] }, seDiags res)
 
 checkDecl :: SemEnv -> Decl -> SemEnv
 checkDecl env (DAlphabet ln mName syms) =

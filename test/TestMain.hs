@@ -7,7 +7,9 @@ import Eval
 import Lexer
 import PDA
 import Parser
+import Project
 import Regex
+import Repl
 import Semantic
 import TM
 import Control.Exception (IOException, bracket, try)
@@ -80,6 +82,8 @@ main = do
     , ("SAT/CLIQUE: >20 vars skips exponential witness in polynomial time", testCliquePolyTimeGuard)
     , ("Eval: trace path traversal is rejected and nested relative path succeeds", testTracePaths)
     , ("Eval: trace path through symlinked parent directory is rejected", testTraceSymlinkReject)
+    , ("Project: new/run/check/test separates logs and images cleanly", testProjectWorkflow)
+    , ("REPL: persistent multi-step state and error recovery", testReplSession)
     ]
 
 testCFGAlphaError :: IO TestResult
@@ -383,3 +387,48 @@ testTracePaths = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDir
         let ds = checkProgram ast
         unless (not (hasErrors ds)) (error "unexpected semantic error in test")
         evalProgram dir ast
+
+testProjectWorkflow :: IO TestResult
+testProjectWorkflow = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDir -> do
+  let projDir = baseDir </> "demo"
+  initRes <- initProject projDir
+  case initRes of
+    Left err -> return (Left ("initProject failed: " ++ err))
+    Right () -> do
+      checkOk <- runProject projDir True
+      runOk   <- runProject projDir False
+      testOk  <- testProject projDir
+      hasSessionLog <- doesFileExist (projDir </> "out" </> "logs" </> "session.log")
+      hasTraceLog   <- doesFileExist (projDir </> "out" </> "logs" </> "even_ones.log")
+      hasDrawDot    <- doesFileExist (projDir </> "out" </> "images" </> "EvenOnes.dot")
+      hasTraceDot   <- doesFileExist (projDir </> "out" </> "images" </> "even_ones_trace.dot")
+      hasNoDotInLog <- fmap not (doesFileExist (projDir </> "out" </> "logs" </> "EvenOnes.dot"))
+      return $ do
+        assertBool "tuskell check must succeed" checkOk
+        assertBool "tuskell run must succeed" runOk
+        assertBool "tuskell test must succeed" testOk
+        assertBool "session.log in out/logs/" hasSessionLog
+        assertBool "trace log in out/logs/" hasTraceLog
+        assertBool "diagram .dot in out/images/" hasDrawDot
+        assertBool "trace graph .dot in out/images/" hasTraceDot
+        assertBool "diagram .dot must not be in out/logs/" hasNoDotInLog
+
+testReplSession :: IO TestResult
+testReplSession = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDir -> do
+  let st0 = newReplState (projectOutputPaths (baseDir </> "out"))
+  (st1, ok1) <- evalReplSnippet st0 "alphabet Bin = 0 1"
+  (st2, ok2) <- evalReplSnippet st1 $ unlines
+    [ "dfa Even : Bin"
+    , "  start accept state q0 0->q0 1->q1"
+    , "  state q1 0->q1 1->q0"
+    ]
+  -- Invalid snippet (undefined machine) must fail and preserve previous environment
+  (st3, ok3) <- evalReplSnippet st2 "test Missing \"01\""
+  (st4, ok4) <- evalReplSnippet st3 "test Even \"1010\""
+  let envLines = describeRTEnv (rsRT st4)
+  return $ do
+    assertBool "alphabet snippet succeeds" ok1
+    assertBool "multi-line dfa snippet succeeds" ok2
+    assertBool "invalid snippet fails" (not ok3)
+    assertBool "subsequent valid snippet still sees Even" ok4
+    assertBool "describeRTEnv lists Even" (any ("Even" `isInfixOf`) envLines)

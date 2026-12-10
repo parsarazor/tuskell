@@ -1,6 +1,14 @@
 module Eval
   ( EvalResult(..)
+  , OutputPaths(..)
+  , RTEnv
+  , flatOutputPaths
+  , projectOutputPaths
+  , emptyRTEnv
+  , describeRTEnv
   , evalProgram
+  , evalProgramWithPaths
+  , evalDeclsFrom
   ) where
 
 import AST
@@ -42,6 +50,34 @@ data EvalResult = EvalResult
   { erSessionLog :: String
   , erFailed     :: Bool
   }
+
+data OutputPaths = OutputPaths
+  { opLogDir   :: FilePath
+  , opImageDir :: FilePath
+  } deriving (Eq, Show)
+
+flatOutputPaths :: FilePath -> OutputPaths
+flatOutputPaths dir = OutputPaths dir dir
+
+projectOutputPaths :: FilePath -> OutputPaths
+projectOutputPaths outDir = OutputPaths (outDir </> "logs") (outDir </> "images")
+
+emptyRTEnv :: RTEnv
+emptyRTEnv = RTEnv M.empty M.empty [] False
+
+describeRTEnv :: RTEnv -> [String]
+describeRTEnv env =
+  let alphaLines =
+        [ "  alphabet " ++ k ++ " = " ++ unwords (map (:[]) (S.toList s))
+        | (k, s) <- M.toList (rtAlphas env)
+        ]
+      varLines =
+        [ "  " ++ k ++ " : " ++ describeVal v
+        | (k, v) <- M.toList (rtVars env)
+        ]
+  in if null alphaLines && null varLines
+       then ["(environment is empty)"]
+       else alphaLines ++ varLines
 
 defaultAlphaKey :: String
 defaultAlphaKey = "<default>"
@@ -189,17 +225,26 @@ describeVal (VPCP p)   = "PCP (" ++ show (length (pcpTiles p)) ++ " tiles)"
 describeVal (VSAT s)   = "SAT (" ++ show (length (satClauses s)) ++ " clauses)"
 
 evalProgram :: FilePath -> Program -> IO EvalResult
-evalProgram outDir decls = do
-  createDirectoryIfMissing True outDir
-  let initEnv = RTEnv M.empty M.empty [] False
-  finalEnv <- foldM (stepDecl outDir) initEnv decls
+evalProgram outDir = evalProgramWithPaths (flatOutputPaths outDir)
+
+evalProgramWithPaths :: OutputPaths -> Program -> IO EvalResult
+evalProgramWithPaths paths decls = do
+  createDirectoryIfMissing True (opLogDir paths)
+  createDirectoryIfMissing True (opImageDir paths)
+  finalEnv <- foldM (stepDecl paths) emptyRTEnv decls
   let sessionText = unlines (reverse (rtLogs finalEnv))
-      sessionPath = outDir </> "session.log"
+      sessionPath = opLogDir paths </> "session.log"
   writeFile sessionPath sessionText
   putStrLn $ "[LOG] Combined session log saved to " ++ sessionPath
   return (EvalResult sessionText (rtFailed finalEnv))
 
-stepDecl :: FilePath -> RTEnv -> Decl -> IO RTEnv
+evalDeclsFrom :: OutputPaths -> RTEnv -> Program -> IO RTEnv
+evalDeclsFrom paths env decls = do
+  createDirectoryIfMissing True (opLogDir paths)
+  createDirectoryIfMissing True (opImageDir paths)
+  foldM (stepDecl paths) (env { rtFailed = False }) decls
+
+stepDecl :: OutputPaths -> RTEnv -> Decl -> IO RTEnv
 stepDecl _ env (DAlphabet _ mName syms) = do
   let key = fromMaybe defaultAlphaKey mName
   return env { rtAlphas = M.insert key (S.fromList syms) (rtAlphas env) }
@@ -243,7 +288,7 @@ stepDecl _ env (DLet _ vname expr) = do
   putStrLn info
   return $ logLine info (env { rtVars = M.insert vname v (rtVars env) })
 
-stepDecl _ env (DRun ln expr inp mLim) = do
+stepDecl paths env (DRun ln expr inp mLim) = do
   let v   = evalExpr env expr
       lim = fromMaybe defaultStepLimit mLim
       lbl = exprLabel expr
@@ -256,7 +301,7 @@ stepDecl _ env (DRun ln expr inp mLim) = do
       in emitLine ("[RUN]  line " ++ show ln ++ ": " ++ lbl ++ "(" ++ show inp ++ ") => "
                    ++ show (tmrVerdict res) ++ " | tape=" ++ show (tmrFinalTape res)
                    ++ " (steps=" ++ show (tmrSteps res) ++ ", cells=" ++ show (tmrCellsUsed res) ++ ")") env
-    _ -> stepDecl "" env (DTest ln expr inp Nothing mLim)
+    _ -> stepDecl paths env (DTest ln expr inp Nothing mLim)
 
 stepDecl _ env (DTest ln expr inp mExp mLim) = do
   let v   = evalExpr env expr
@@ -341,24 +386,25 @@ stepDecl _ env (DAssert ln akind) = case akind of
       then emitLine ("[ASSERT PASS] line " ++ show ln ++ ": infinite(" ++ exprLabel e ++ ") => INFINITE") env
       else emitFail ("[ASSERT FAIL] line " ++ show ln ++ ": infinite(" ++ exprLabel e ++ ") => FINITE") env
 
-stepDecl outDir env (DDraw _ expr mCustom) = do
+stepDecl paths env (DDraw _ expr mCustom) = do
   let v        = evalExpr env expr
       lbl      = exprLabel expr
       baseName = sanitize (fromMaybe lbl mCustom)
-      basePath = outDir </> baseName
+      imgBase   = opImageDir paths </> baseName
+      logPrefix = opLogDir paths </> baseName
   case v of
-    VDFA d   -> drawDot lbl basePath (dfaToDot lbl S.empty S.empty d) env
-    VNFA n   -> drawDot lbl basePath (nfaToDot lbl S.empty S.empty n) env
-    VMealy m -> drawDot lbl basePath (mealyToDot lbl S.empty S.empty m) env
-    VPDA p   -> drawDot lbl basePath (pdaToDot lbl S.empty S.empty p) env
-    VTM tm   -> drawDot lbl basePath (tmToDot lbl S.empty S.empty tm) env
+    VDFA d   -> drawDot lbl imgBase (dfaToDot lbl S.empty S.empty d) env
+    VNFA n   -> drawDot lbl imgBase (nfaToDot lbl S.empty S.empty n) env
+    VMealy m -> drawDot lbl imgBase (mealyToDot lbl S.empty S.empty m) env
+    VPDA p   -> drawDot lbl imgBase (pdaToDot lbl S.empty S.empty p) env
+    VTM tm   -> drawDot lbl imgBase (tmToDot lbl S.empty S.empty tm) env
     VCFG g   -> do
-      let txtPath = basePath ++ "_cfg.txt"
+      let txtPath = logPrefix ++ "_cfg.txt"
       writeFile txtPath (formatCFG g ++ "\n--- CNF ---\n" ++ formatCFG (toCNF g))
       emitLine ("[DRAW] " ++ lbl ++ " (CFG) -> wrote grammar & CNF to " ++ txtPath) env
     _        -> emitLine ("[DRAW] skipped unsupported type for " ++ lbl) env
 
-stepDecl outDir env (DTrace ln expr inp mLogPath mLim) =
+stepDecl paths env (DTrace ln expr inp mLogPath mLim) =
   case mLogPath of
     Just p | isAbsolute p || ".." `elem` splitDirectories p ->
       emitFail ("[TRACE ERROR] line " ++ show ln ++ ": trace path " ++ show p ++ " must stay within output directory") env
@@ -368,13 +414,18 @@ stepDecl outDir env (DTrace ln expr inp mLogPath mLim) =
           lim        = fromMaybe defaultStepLimit mLim
           defaultLog = sanitize lbl ++ "_trace.log"
           relPath    = fromMaybe defaultLog mLogPath
-          logFile    = outDir </> relPath
-          graphBase  = dropExtension logFile ++ "_trace"
-      hasSymlink <- anySymlinkPrefix outDir (splitDirectories relPath)
-      if hasSymlink
+          relParts   = splitDirectories relPath
+          logFile    = opLogDir paths </> relPath
+          imgRel     = dropExtension relPath
+          graphBase  = opImageDir paths </> (imgRel ++ "_trace")
+          parseBase  = opImageDir paths </> (imgRel ++ "_parsetree")
+      hasLogSymlink <- anySymlinkPrefix (opLogDir paths) relParts
+      hasImgSymlink <- anySymlinkPrefix (opImageDir paths) relParts
+      if hasLogSymlink || hasImgSymlink
         then emitFail ("[TRACE ERROR] line " ++ show ln ++ ": trace path " ++ show relPath ++ " traverses a symbolic link") env
         else do
           createDirectoryIfMissing True (takeDirectory logFile)
+          createDirectoryIfMissing True (takeDirectory graphBase)
           case v of
             VDFA d -> do
               let tr = traceDFA lbl d inp
@@ -399,7 +450,7 @@ stepDecl outDir env (DTrace ln expr inp mLogPath mLim) =
                   lt    = formatCFGTraceLog lbl g inp mTree
               writeFile logFile lt
               gRes <- case mTree of
-                Just pt -> exportGraph (dropExtension logFile ++ "_parsetree") (parseTreeToDot (lbl ++ " parse(" ++ inp ++ ")") pt)
+                Just pt -> exportGraph parseBase (parseTreeToDot (lbl ++ " parse(" ++ inp ++ ")") pt)
                 Nothing -> return (Left "no parse tree (rejected)")
               finishTrace lbl inp (maybe "REJECT" (const "ACCEPT") mTree) logFile gRes lt env
             VPDA p -> do
@@ -423,13 +474,13 @@ stepDecl _ env (DToRegex ln expr) = do
       reg = dfaToRegex d
   emitLine ("[REGEX] line " ++ show ln ++ ": to_regex(" ++ exprLabel expr ++ ") => " ++ reg) env
 
-stepDecl outDir env (DSolve _ name mLim) =
+stepDecl paths env (DSolve _ name mLim) =
   case rtVars env M.! name of
     VPCP pcp -> do
       let lim = fromMaybe defaultPCPLimit mLim
           res = solvePCP lim pcp
           lt  = formatPCPLog pcp lim res
-          lf  = outDir </> (sanitize name ++ "_pcp.log")
+          lf  = opLogDir paths </> (sanitize name ++ "_pcp.log")
       writeFile lf lt
       let summary = case res of
             PCPMatch sol -> "[SOLVE PCP] " ++ name ++ " => MATCH " ++ show (pcpIndices sol)
@@ -443,7 +494,7 @@ stepDecl outDir env (DSolve _ name mLim) =
     VSAT sat -> do
       let res = solveSAT sat
           lt  = formatSATLog sat res
-          lf  = outDir </> (sanitize name ++ "_sat.log")
+          lf  = opLogDir paths </> (sanitize name ++ "_sat.log")
       writeFile lf lt
       let summary = case res of
             SATUnsat -> "[SOLVE SAT] " ++ name ++ " => UNSATISFIABLE [saved " ++ lf ++ "]"
@@ -454,21 +505,21 @@ stepDecl outDir env (DSolve _ name mLim) =
       return (logLine (summary ++ "\n" ++ lt) env)
     _ -> emitLine ("[SOLVE] unsupported target " ++ name) env
 
-stepDecl outDir env (DReduce _ name _ mCustom) =
+stepDecl paths env (DReduce _ name _ mCustom) =
   case rtVars env M.! name of
     VSAT sat -> do
       let red      = reduceSATToClique sat
           baseName = sanitize (fromMaybe (name ++ "_clique") mCustom)
-          basePath = outDir </> baseName
-          lf       = basePath ++ ".log"
+          imgBase  = opImageDir paths </> baseName
+          lf       = opLogDir paths </> (baseName ++ ".log")
           lt       = formatCliqueLog red
       writeFile lf lt
       gRes <- if length (crNodes red) > 60 || length (crEdges red) > 400
                 then do
-                  let dotFile = basePath ++ ".dot"
+                  let dotFile = imgBase ++ ".dot"
                   writeFile dotFile (cliqueToDot red)
                   return (Left ("wrote " ++ dotFile ++ " (skipped PNG rendering for large dense graph)"))
-                else exportGraph basePath (cliqueToDot red)
+                else exportGraph imgBase (cliqueToDot red)
       let gInfo = case gRes of Right p -> p; Left s -> s
           msg   = "[REDUCE 3SAT->CLIQUE] " ++ name ++ " -> k=" ++ show (crK red)
                   ++ ", |V|=" ++ show (length (crNodes red))
@@ -479,7 +530,7 @@ stepDecl outDir env (DReduce _ name _ mCustom) =
       return (logLine (msg ++ "\n" ++ lt) env)
     _ -> emitLine ("[REDUCE] unsupported source " ++ name) env
 
-stepDecl outDir env (DProfile _ expr inputs mLim) = do
+stepDecl paths env (DProfile _ expr inputs mLim) = do
   let v    = evalExpr env expr
       lbl  = exprLabel expr
       lim  = fromMaybe defaultStepLimit mLim
@@ -510,7 +561,7 @@ stepDecl outDir env (DProfile _ expr inputs mLim) = do
           )
         _ -> ("OTHER", [])
       lt = formatProfileLog lbl kind rows
-      lf = outDir </> (sanitize lbl ++ "_profile.log")
+      lf = opLogDir paths </> (sanitize lbl ++ "_profile.log")
   writeFile lf lt
   putStrLn $ "[PROFILE] " ++ lbl ++ " (" ++ kind ++ ") saved to " ++ lf
   putStr lt
