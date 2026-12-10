@@ -17,7 +17,7 @@ import Data.Char (isAlphaNum)
 import Data.Maybe (fromMaybe)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
-import System.Directory (createDirectoryIfMissing)
+import System.Directory (createDirectoryIfMissing, doesPathExist, pathIsSymbolicLink)
 import System.FilePath ((</>), dropExtension, isAbsolute, splitDirectories, takeDirectory)
 
 data Value
@@ -367,51 +367,56 @@ stepDecl outDir env (DTrace ln expr inp mLogPath mLim) =
           lbl        = exprLabel expr
           lim        = fromMaybe defaultStepLimit mLim
           defaultLog = sanitize lbl ++ "_trace.log"
-          logFile    = outDir </> fromMaybe defaultLog mLogPath
+          relPath    = fromMaybe defaultLog mLogPath
+          logFile    = outDir </> relPath
           graphBase  = dropExtension logFile ++ "_trace"
-      createDirectoryIfMissing True (takeDirectory logFile)
-      case v of
-        VDFA d -> do
-          let tr = traceDFA lbl d inp
-              lt = formatTraceLog tr
-          writeFile logFile lt
-          gRes <- exportGraph graphBase (dfaToDot (lbl ++ " [trace: " ++ inp ++ "]") (trVisitedNodes tr) (trVisitedEdges tr) d)
-          finishTrace lbl inp (if trAccepted tr then "ACCEPT" else "REJECT") logFile gRes lt env
-        VNFA n -> do
-          let tr = traceNFA lbl n inp
-              lt = formatTraceLog tr
-          writeFile logFile lt
-          gRes <- exportGraph graphBase (nfaToDot (lbl ++ " [trace: " ++ inp ++ "]") (trVisitedNodes tr) (trVisitedEdges tr) n)
-          finishTrace lbl inp (if trAccepted tr then "ACCEPT" else "REJECT") logFile gRes lt env
-        VMealy m -> do
-          let tr = traceMealy lbl m inp
-              lt = formatTraceLog tr
-          writeFile logFile lt
-          gRes <- exportGraph graphBase (mealyToDot (lbl ++ " [trace: " ++ inp ++ "]") (trVisitedNodes tr) (trVisitedEdges tr) m)
-          finishTrace lbl inp ("OUT=" ++ show (fromMaybe "" (trOutput tr))) logFile gRes lt env
-        VCFG g -> do
-          let mTree = cykParse g inp
-              lt    = formatCFGTraceLog lbl g inp mTree
-          writeFile logFile lt
-          gRes <- case mTree of
-            Just pt -> exportGraph (dropExtension logFile ++ "_parsetree") (parseTreeToDot (lbl ++ " parse(" ++ inp ++ ")") pt)
-            Nothing -> return (Left "no parse tree (rejected)")
-          finishTrace lbl inp (maybe "REJECT" (const "ACCEPT") mTree) logFile gRes lt env
-        VPDA p -> do
-          let res = runPDA lim p inp
-              lt  = formatPDATraceLog lbl p inp res
-              verd = if pdaTimedOut res then "TIMEOUT" else if pdaAccepted res then "ACCEPT" else "REJECT"
-          writeFile logFile lt
-          gRes <- exportGraph graphBase (pdaToDot (lbl ++ " [trace: " ++ inp ++ "]") (pdaVisitedNodes res) (pdaVisitedEdges res) p)
-          finishTrace lbl inp verd logFile gRes lt env
-        VTM tm -> do
-          let res  = runTM lim tm inp
-              lt   = formatTMTraceLog lbl tm inp res
-              verd = show (tmrVerdict res)
-          writeFile logFile lt
-          gRes <- exportGraph graphBase (tmToDot (lbl ++ " [trace: " ++ inp ++ "]") (tmrVisitedNodes res) (tmrVisitedEdges res) tm)
-          finishTrace lbl inp verd logFile gRes lt env
-        _ -> emitLine ("[TRACE] unsupported type for " ++ lbl) env
+      hasSymlink <- anySymlinkPrefix outDir (splitDirectories relPath)
+      if hasSymlink
+        then emitFail ("[TRACE ERROR] line " ++ show ln ++ ": trace path " ++ show relPath ++ " traverses a symbolic link") env
+        else do
+          createDirectoryIfMissing True (takeDirectory logFile)
+          case v of
+            VDFA d -> do
+              let tr = traceDFA lbl d inp
+                  lt = formatTraceLog tr
+              writeFile logFile lt
+              gRes <- exportGraph graphBase (dfaToDot (lbl ++ " [trace: " ++ inp ++ "]") (trVisitedNodes tr) (trVisitedEdges tr) d)
+              finishTrace lbl inp (if trAccepted tr then "ACCEPT" else "REJECT") logFile gRes lt env
+            VNFA n -> do
+              let tr = traceNFA lbl n inp
+                  lt = formatTraceLog tr
+              writeFile logFile lt
+              gRes <- exportGraph graphBase (nfaToDot (lbl ++ " [trace: " ++ inp ++ "]") (trVisitedNodes tr) (trVisitedEdges tr) n)
+              finishTrace lbl inp (if trAccepted tr then "ACCEPT" else "REJECT") logFile gRes lt env
+            VMealy m -> do
+              let tr = traceMealy lbl m inp
+                  lt = formatTraceLog tr
+              writeFile logFile lt
+              gRes <- exportGraph graphBase (mealyToDot (lbl ++ " [trace: " ++ inp ++ "]") (trVisitedNodes tr) (trVisitedEdges tr) m)
+              finishTrace lbl inp ("OUT=" ++ show (fromMaybe "" (trOutput tr))) logFile gRes lt env
+            VCFG g -> do
+              let mTree = cykParse g inp
+                  lt    = formatCFGTraceLog lbl g inp mTree
+              writeFile logFile lt
+              gRes <- case mTree of
+                Just pt -> exportGraph (dropExtension logFile ++ "_parsetree") (parseTreeToDot (lbl ++ " parse(" ++ inp ++ ")") pt)
+                Nothing -> return (Left "no parse tree (rejected)")
+              finishTrace lbl inp (maybe "REJECT" (const "ACCEPT") mTree) logFile gRes lt env
+            VPDA p -> do
+              let res = runPDA lim p inp
+                  lt  = formatPDATraceLog lbl p inp res
+                  verd = if pdaTimedOut res then "TIMEOUT" else if pdaAccepted res then "ACCEPT" else "REJECT"
+              writeFile logFile lt
+              gRes <- exportGraph graphBase (pdaToDot (lbl ++ " [trace: " ++ inp ++ "]") (pdaVisitedNodes res) (pdaVisitedEdges res) p)
+              finishTrace lbl inp verd logFile gRes lt env
+            VTM tm -> do
+              let res  = runTM lim tm inp
+                  lt   = formatTMTraceLog lbl tm inp res
+                  verd = show (tmrVerdict res)
+              writeFile logFile lt
+              gRes <- exportGraph graphBase (tmToDot (lbl ++ " [trace: " ++ inp ++ "]") (tmrVisitedNodes res) (tmrVisitedEdges res) tm)
+              finishTrace lbl inp verd logFile gRes lt env
+            _ -> emitLine ("[TRACE] unsupported type for " ++ lbl) env
 
 stepDecl _ env (DToRegex ln expr) = do
   let d   = minimize (valueAsDFA (evalExpr env expr))
@@ -534,3 +539,16 @@ finishTrace lbl inp outcome logFile gRes logText env = do
                 ++ " (saved " ++ logFile ++ gInfo ++ ")"
   putStrLn summary
   return (logLine (summary ++ "\n" ++ logText) env)
+
+anySymlinkPrefix :: FilePath -> [FilePath] -> IO Bool
+anySymlinkPrefix _    []     = return False
+anySymlinkPrefix base (p:ps) = do
+  let cur = base </> p
+  exists <- doesPathExist cur
+  if not exists
+    then return False
+    else do
+      isLink <- pathIsSymbolicLink cur
+      if isLink
+        then return True
+        else anySymlinkPrefix cur ps

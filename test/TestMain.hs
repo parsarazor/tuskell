@@ -16,7 +16,7 @@ import Data.List (isInfixOf)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import System.CPUTime (getCPUTime)
-import System.Directory (createDirectory, doesFileExist, getTemporaryDirectory, removeDirectoryRecursive)
+import System.Directory (createDirectory, createDirectoryLink, doesFileExist, getTemporaryDirectory, removeDirectoryRecursive)
 import System.Exit (exitFailure, exitSuccess)
 import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr)
@@ -79,6 +79,7 @@ main = do
     , ("PCP: hitting internal state budget reports PCPLimitReached", testPCPStateBudget)
     , ("SAT/CLIQUE: >20 vars skips exponential witness in polynomial time", testCliquePolyTimeGuard)
     , ("Eval: trace path traversal is rejected and nested relative path succeeds", testTracePaths)
+    , ("Eval: trace path through symlinked parent directory is rejected", testTraceSymlinkReject)
     ]
 
 testCFGAlphaError :: IO TestResult
@@ -329,6 +330,28 @@ createUniqueTempDir = do
       case res of
         Right () -> return dir
         Left _   -> go tmp (n + 1)
+
+testTraceSymlinkReject :: IO TestResult
+testTraceSymlinkReject = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDir -> do
+  let outDir    = baseDir </> "out"
+      outside   = baseDir </> "outside"
+      linkDir   = outDir </> "linked"
+      linkSrc   = unlines
+        [ "alphabet A = a"
+        , "dfa D : A"
+        , "  start accept q0 a->q0"
+        , "trace D \"a\" to \"linked/sub/escape.log\""
+        ]
+  createDirectory outDir
+  createDirectory outside
+  createDirectoryLink outside linkDir
+  res <- case tokenize linkSrc >>= parseProgram of
+    Left err  -> error ("test parse error: " ++ err)
+    Right ast -> evalProgram outDir ast
+  escapedExists <- doesFileExist (outside </> "sub" </> "escape.log")
+  return $ do
+    assertBool "symlink trace must fail" (erFailed res)
+    assertBool "file must not be created outside outDir" (not escapedExists)
 
 testTracePaths :: IO TestResult
 testTracePaths = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDir -> do
