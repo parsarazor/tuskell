@@ -8,20 +8,19 @@ Zero external Hackage dependencies — only `ghc` is required (plus Graphviz `do
 
 ## 1. Install & Build
 
+> **Already have GHC installed?** Skip the OS package-install line below and just run `make build` (or `cabal run tuskell` if you have Cabal).
+
 ### Linux (Debian / Ubuntu)
 ```bash
 sudo apt install ghc graphviz make
 make build
 ```
-Binary: `./build/tuskell`
 
 ### Linux (Arch)
 ```bash
 sudo pacman -S ghc graphviz make
 make build
 ```
-Binary: `./build/tuskell`
-
 > **Why Arch is special:** Arch's `ghc` package only ships dynamic libraries by default. `Makefile` detects this and passes `-dynamic` automatically. If you run `ghc` manually instead of `make`, pass `-dynamic` or install `sudo pacman -S ghc-static`.
 
 ### macOS
@@ -29,7 +28,15 @@ Binary: `./build/tuskell`
 brew install ghc graphviz
 make build
 ```
-Binary: `./build/tuskell`
+
+### After `make build` (Linux / macOS)
+`make build` compiles the binary to **`./build/tuskell`** (it is **not** added to your `PATH` automatically):
+- Run directly from the repo folder with `./build/tuskell ...`, **or**
+- Install it globally once so plain `tuskell` works from anywhere:
+  ```bash
+  sudo make install   # installs to /usr/local/bin/tuskell
+  ```
+- Optional checks: `make test` (regression tests) and `make examples` (runs everything in `examples/`).
 
 ### Windows (PowerShell — no `make` needed)
 1. Install GHC via [GHCup](https://www.haskell.org/ghcup/) (or `winget install Haskell.GHCup`), and optionally Graphviz (`winget install Graphviz.Graphviz`) for PNG diagrams.
@@ -38,20 +45,13 @@ Binary: `./build/tuskell`
 mkdir build\obj -Force
 ghc --make -O2 -Wall -Wno-unused-imports -Werror -isrc -outputdir build\obj app\Main.hs -o build\tuskell.exe
 ```
-Binary: `.\build\tuskell.exe`
+Run with `.\build\tuskell.exe` (or add the `build\` folder to your Windows `PATH` to run `tuskell` from anywhere).
 
 To run the test suite on Windows:
 ```powershell
 mkdir build\test-obj -Force
 ghc --make -Wall -Wno-unused-imports -Werror -isrc -outputdir build\test-obj test\TestMain.hs -o build\tuskell-test.exe
 .\build\tuskell-test.exe
-```
-
-### Optional: Verify & Install (Linux / macOS)
-```bash
-make test          # run the regression test suite
-make examples      # run all examples in examples/
-sudo make install  # optional: install `tuskell` to /usr/local/bin
 ```
 
 ### Alternative: Docker (Linux / macOS / Windows — no local GHC needed)
