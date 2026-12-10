@@ -1,0 +1,50 @@
+cabal-version:      2.4
+name:               tuskell
+version:            0.1.0.0
+synopsis:           Turing + Haskell — Sipser Theory of Computation compiler and engine
+license:            MIT
+author:             Parsa Mohammadi
+category:           Language, Education
+build-type:         Simple
+
+common shared
+  default-language: Haskell2010
+  ghc-options:      -Wall -Werror
+  build-depends:
+    , base       >= 4.13 && < 5
+    , containers >= 0.6
+    , directory  >= 1.3
+    , filepath   >= 1.4
+    , process    >= 1.6
+
+library
+  import:          shared
+  hs-source-dirs:  src
+  exposed-modules:
+    AST
+    Automata
+    CFG
+    Decide
+    Dot
+    Eval
+    Lexer
+    PDA
+    Parser
+    Regex
+    Semantic
+    TM
+    Trace
+
+executable tuskell
+  import:         shared
+  hs-source-dirs: app
+  main-is:        Main.hs
+  ghc-options:    -O2
+  build-depends:  tuskell
+
+test-suite tuskell-test
+  import:         shared
+  type:           exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is:        TestMain.hs
+  build-depends:  tuskell

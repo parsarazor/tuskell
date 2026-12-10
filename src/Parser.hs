@@ -161,9 +161,9 @@ parseStateDecl kind ts = do
   ts5 <- expectLineEnd ts4
   Right (StateDecl ln isStart isAccept isReject sname (reverse trans), ts5)
   where
-    parseFlags s a r (Token _ TStart  : rest) = parseFlags True a r rest
-    parseFlags s a r (Token _ TAccept : rest) = parseFlags s True r rest
-    parseFlags s a r (Token _ TReject : rest) = parseFlags s a True rest
+    parseFlags _ a r (Token _ TStart  : rest) = parseFlags True a r rest
+    parseFlags s _ r (Token _ TAccept : rest) = parseFlags s True r rest
+    parseFlags s a _ (Token _ TReject : rest) = parseFlags s a True rest
     parseFlags s a r rest                     = Right (s, a, r, rest)
 
 parseTransitions :: AutoKind -> [Token] -> [TransDecl] -> ParseResult [TransDecl]

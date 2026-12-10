@@ -18,7 +18,8 @@ import Control.Exception (try, IOException)
 import Data.List (intercalate, sort)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
-import System.Process (callProcess)
+import System.Exit (ExitCode(..))
+import System.Process (readProcessWithExitCode)
 
 esc :: String -> String
 esc = concatMap f
@@ -239,7 +240,7 @@ parseTreeToDot title tree = unlines $
   ] ++ ls ++
   [ "}" ]
   where
-    (_, ls) = build 0 tree
+    (_, ls) = build (0 :: Int) tree
     build nid (PTEps nt) =
       let c = nid + 1
       in ( c + 1
@@ -298,7 +299,9 @@ exportGraph base dotSrc = do
   let dotFile = base ++ ".dot"
       pngFile = base ++ ".png"
   writeFile dotFile dotSrc
-  res <- try (callProcess "dot" ["-Tpng", dotFile, "-o", pngFile]) :: IO (Either IOException ())
+  res <- try (readProcessWithExitCode "dot" ["-Tpng", dotFile, "-o", pngFile] "") :: IO (Either IOException (ExitCode, String, String))
   case res of
-    Right () -> return (Right pngFile)
-    Left _   -> return (Left ("wrote " ++ dotFile ++ " (install Graphviz 'dot' to render PNG)"))
+    Right (ExitSuccess, _, _) -> return (Right pngFile)
+    Right (ExitFailure code, _, err) ->
+      return (Left ("wrote " ++ dotFile ++ " (Graphviz 'dot' exited with code " ++ show code ++ (if null err then "" else ": " ++ take 120 err) ++ ")"))
+    Left _ -> return (Left ("wrote " ++ dotFile ++ " (install Graphviz 'dot' to render PNG)"))

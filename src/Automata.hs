@@ -249,7 +249,7 @@ minimize dInput =
   let d        = dfaPruneUnreachable (dfaComplete dInput)
       qs       = S.toList (dfaAllStates d)
       as       = S.toList (dAlpha d)
-      initCls  = M.fromList [ (q, if S.member q (dAccept d) then 1 else 0) | q <- qs ]
+      initCls  = M.fromList [ (q, if S.member q (dAccept d) then (1 :: Int) else 0) | q <- qs ]
       finalCls = refine initCls
 
       refine cls =
@@ -301,7 +301,7 @@ minimizeMealy mInput =
       as       = S.toList (mInAlpha m)
       outSig q = [ fmap fst (M.lookup (q, a) (mTrans m)) | a <- as ]
       initGrps = M.elems $ M.fromListWith (++) [ (outSig q, [q]) | q <- qs ]
-      initCls  = M.fromList [ (q, cid) | (cid, grp) <- zip [0..] initGrps, q <- grp ]
+      initCls  = M.fromList [ (q, cid) | (cid, grp) <- zip [(0 :: Int)..] initGrps, q <- grp ]
       finalCls = refine initCls
 
       refine cls =
@@ -352,9 +352,9 @@ complementDFA dInput =
 
 productDFA :: (Bool -> Bool -> Bool) -> DFA -> DFA -> DFA
 productDFA op d1Raw d2Raw =
-  let d1    = dfaComplete d1Raw
-      d2    = dfaComplete d2Raw
-      alpha = dAlpha d1
+  let alpha = S.union (dAlpha d1Raw) (dAlpha d2Raw)
+      d1    = dfaComplete (d1Raw { dAlpha = alpha })
+      d2    = dfaComplete (d2Raw { dAlpha = alpha })
       as    = S.toList alpha
       startPair = (dStart d1, dStart d2)
       initMap   = M.singleton startPair 0
@@ -495,9 +495,10 @@ dfaEquivalent :: DFA -> DFA -> Either String ()
 dfaEquivalent d1Raw d2Raw =
   bfs [(startPair, "")] (S.singleton startPair)
   where
-    d1 = dfaComplete d1Raw
-    d2 = dfaComplete d2Raw
-    as = S.toList (dAlpha d1)
+    alpha = S.union (dAlpha d1Raw) (dAlpha d2Raw)
+    d1 = dfaComplete (d1Raw { dAlpha = alpha })
+    d2 = dfaComplete (d2Raw { dAlpha = alpha })
+    as = S.toList alpha
     startPair = (dStart d1, dStart d2)
     bfs [] _ = Right ()
     bfs (((q1, q2), witness) : queue) vis

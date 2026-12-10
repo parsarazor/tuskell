@@ -10,6 +10,7 @@ module PDA
 
 import Data.List (foldl')
 import qualified Data.Map.Strict as M
+import qualified Data.Sequence as Seq
 import qualified Data.Set as S
 
 data PDATrans = PDATrans
@@ -54,40 +55,37 @@ pdaStateCount = M.size . pNames
 pdaAllStates :: PDA -> S.Set Int
 pdaAllStates = S.fromList . M.keys . pNames
 
-type PDACfg = (Int, Int, [String])
-
 runPDA :: Int -> PDA -> String -> PDARunResult
 runPDA maxConfigs pda inp =
   let initCfg = (pStart pda, 0, [])
       initVis = S.singleton initCfg
-  in bfs [(initCfg, [])] initVis 0 0 []
+  in bfs (Seq.singleton (initCfg, [])) initVis 0 0 []
   where
-    nLen       = length inp
-    maxStackSz = 64
+    nLen = length inp
 
-    bfs [] _ explored maxSt bestPath =
-      mkResult False False (reverse bestPath) explored maxSt
-    bfs ((cfg@(q, pos, stk), path) : queue) vis explored maxSt bestPath
-      | explored >= maxConfigs =
-          mkResult False True (reverse bestPath) explored maxSt
-      | pos == nLen && S.member q (pAccept pda) =
-          mkResult True False (reverse path) (explored + 1) (max maxSt (length stk))
-      | otherwise =
-          let nextBest = if length path > length bestPath then path else bestPath
-              curMax   = max maxSt (length stk)
-              trs      = M.findWithDefault [] q (pTrans pda)
-              curChar  = if pos < nLen then Just (inp !! pos) else Nothing
-              moves    = [ (nxtCfg, step : path)
-                         | tr <- trs
-                         , Just (nxtPos, nxtStk) <- [applyTrans pos curChar stk tr]
-                         , length nxtStk <= maxStackSz
-                         , let nxtCfg = (ptNext tr, nxtPos, nxtStk)
-                         , S.notMember nxtCfg vis
-                         , let step = PDAStep (length path + 1) q (ptNext tr)
-                                        (ptIn tr) (ptPop tr) (ptPush tr) nxtPos nxtStk
-                         ]
-              vis'     = foldl' (\s (c, _) -> S.insert c s) vis moves
-          in bfs (queue ++ moves) vis' (explored + 1) curMax nextBest
+    bfs queue vis explored maxSt bestPath = case Seq.viewl queue of
+      Seq.EmptyL ->
+        mkResult False False (reverse bestPath) explored maxSt
+      ((q, pos, stk), path) Seq.:< rest
+        | explored >= maxConfigs ->
+            mkResult False True (reverse bestPath) explored maxSt
+        | pos == nLen && S.member q (pAccept pda) ->
+            mkResult True False (reverse path) (explored + 1) (max maxSt (length stk))
+        | otherwise ->
+            let nextBest = if length path > length bestPath then path else bestPath
+                curMax   = max maxSt (length stk)
+                trs      = M.findWithDefault [] q (pTrans pda)
+                curChar  = if pos < nLen then Just (inp !! pos) else Nothing
+                moves    = [ (nxtCfg, step : path)
+                           | tr <- trs
+                           , Just (nxtPos, nxtStk) <- [applyTrans pos curChar stk tr]
+                           , let nxtCfg = (ptNext tr, nxtPos, nxtStk)
+                           , S.notMember nxtCfg vis
+                           , let step = PDAStep (length path + 1) q (ptNext tr)
+                                          (ptIn tr) (ptPop tr) (ptPush tr) nxtPos nxtStk
+                           ]
+                vis'     = foldl' (\s (c, _) -> S.insert c s) vis moves
+            in bfs (rest Seq.>< Seq.fromList moves) vis' (explored + 1) curMax nextBest
 
     applyTrans pos mCur stk tr = do
       nxtPos <- case ptIn tr of
