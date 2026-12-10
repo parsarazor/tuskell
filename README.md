@@ -49,7 +49,7 @@ my_automata/
 ## Quick Start with Docker (Zero Local Setup)
 
 ```bash
-# 1. Build the Tuskell compiler container (GHC 9.6 + Graphviz, zero Hackage downloads)
+# 1. Build the Tuskell compiler container (GHC 9.10 + Graphviz, zero Hackage downloads)
 docker build -t tuskell .
 
 # 2. Run the full Sipser tour (Chapters 1, 2, 3, 4, 5, 7)
@@ -60,10 +60,13 @@ ls -la out/
 cat out/ch3_tm_aabbcc.log
 cat out/AnBnCn_profile.log
 
-# 4. Demo: Compile-time Undecidability & Closure Property Errors!
+# 4. Start the interactive REPL inside Docker
+docker run --rm -it -v "$PWD/out:/out" tuskell --out /out
+
+# 5. Demo: Compile-time Undecidability & Closure Property Errors!
 docker run --rm tuskell examples/ch5_ch7_undecidability_errors.tsk --check-only
 
-# 5. Run individual chapter demos
+# 6. Run individual chapter demos
 docker run --rm -v "$PWD/out:/out" tuskell examples/ch1_times3.tsk --out /out
 docker run --rm -v "$PWD/out:/out" tuskell examples/ch2_cfg_pda.tsk --out /out
 docker run --rm -v "$PWD/out:/out" tuskell examples/ch3_turing_and_complexity.tsk --out /out
