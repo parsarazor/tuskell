@@ -1,62 +1,107 @@
-# Tuskell (`tuskell`) — Turing + Haskell | Full Sipser Theory of Computation Language
+# Tuskell (`tuskell`)
 
-A standalone compiler & formal computation engine written in **Haskell** (`.tsk` source files) covering **Michael Sipser's *Introduction to the Theory of Computation***.
+A standalone compiler and interactive engine written in Haskell for **Theory of Computation** (following Michael Sipser's *Introduction to the Theory of Computation*). Write `.tsk` files or use the interactive REPL to build, test, minimize, trace, and visualize DFAs, NFAs, Mealy machines, regular expressions, CFGs, PDAs, Turing machines, PCP, and 3SAT/CLIQUE reductions.
 
-## Coverage of Sipser's Book
+Zero external Hackage dependencies — only `ghc` is required (plus Graphviz `dot` if you want `.png` images in addition to `.dot` files).
 
-| Sipser Chapter | First-Class Tuskell Constructs & Algorithms |
-| :--- | :--- |
-| **Ch. 1: Regular Languages** | `dfa`, `nfa`, `mealy`, `regex` (Thompson), `determinize` (Subset Construction), `minimize`, `to_regex` (GNFA State Elimination), `\|`, `&`, `!`, `.`, `*`, `>>` |
-| **Ch. 2: Context-Free Languages** | `cfg`, `cnf()` (Chomsky Normal Form), CYK $O(n^3)$ Parser + Graphviz Parse Trees, `to_pda()` (Lemma 2.21), `pda` with bounded BFS stack simulation & trace logs |
-| **Ch. 3: Church-Turing Thesis** | `tm` (Deterministic & Nondeterministic Turing Machines), tape/head trace logs, Graphviz state diagrams |
-| **Ch. 4: Decidability** | `test` ($A_{\text{DFA}}$, $A_{\text{NFA}}$, $A_{\text{CFG}}$), `assert equiv` ($EQ_{\text{DFA}}$, Mealy), `assert empty`/`nonempty` ($E_{\text{DFA}}$, $E_{\text{CFG}}$), `assert subset`, `assert infinite` |
-| **Ch. 5 & 6: Reducibility & Undecidability** | Compile-time static enforcement of undecidable operations ($EQ_{\text{CFG}}$, $EQ_{\text{PDA}}$, $E_{\text{TM}}$, $EQ_{\text{TM}}$, Rice's Theorem) & CFL non-closure (`!CFG`, `CFG & CFG`) + `pcp` (Post Correspondence Problem) solver |
-| **Ch. 7–8: Complexity & NP-Completeness** | `sat` (3SAT DPLL Solver + Poly-Time Verifier), `reduce F to clique` (Theorem 7.32 3SAT $\le_P$ CLIQUE + Graphviz graph), and `profile` (Time($n$) & Space($n$) profiler) |
+---
 
-## Installation & Local Build
+## 1. Install & Build
 
-Tuskell has **zero external Hackage dependencies** — it only needs `ghc` (plus `graphviz` if you want `.png` diagrams in addition to `.dot` files).
-
+### Linux (Debian / Ubuntu)
 ```bash
-# Debian / Ubuntu
 sudo apt install ghc graphviz make
+make build
+```
+Binary: `./build/tuskell`
 
-# Arch Linux (Makefile auto-detects Arch's dynamic-only GHC and passes -dynamic;
-# optionally install ghc-static if you want statically linked binaries)
+### Linux (Arch)
+```bash
 sudo pacman -S ghc graphviz make
+make build
+```
+Binary: `./build/tuskell`
 
-# macOS
+> **Why Arch is special:** Arch's `ghc` package only ships dynamic libraries by default. `Makefile` detects this and passes `-dynamic` automatically. If you run `ghc` manually instead of `make`, pass `-dynamic` or install `sudo pacman -S ghc-static`.
+
+### macOS
+```bash
 brew install ghc graphviz
+make build
+```
+Binary: `./build/tuskell`
+
+### Windows (PowerShell — no `make` needed)
+1. Install GHC via [GHCup](https://www.haskell.org/ghcup/) (or `winget install Haskell.GHCup`), and optionally Graphviz (`winget install Graphviz.Graphviz`) for PNG diagrams.
+2. Build in PowerShell from the repo root:
+```powershell
+mkdir build\obj -Force
+ghc --make -O2 -Wall -Wno-unused-imports -Werror -isrc -outputdir build\obj app\Main.hs -o build\tuskell.exe
+```
+Binary: `.\build\tuskell.exe`
+
+To run the test suite on Windows:
+```powershell
+mkdir build\test-obj -Force
+ghc --make -Wall -Wno-unused-imports -Werror -isrc -outputdir build\test-obj test\TestMain.hs -o build\tuskell-test.exe
+.\build\tuskell-test.exe
 ```
 
-Then build and test:
-
+### Optional: Verify & Install (Linux / macOS)
 ```bash
-make build       # compiles ./build/tuskell
-make test        # runs the regression test suite
-make examples    # runs all example programs in examples/
-sudo make install  # optional: installs `tuskell` to /usr/local/bin
+make test          # run the regression test suite
+make examples      # run all examples in examples/
+sudo make install  # optional: install `tuskell` to /usr/local/bin
 ```
 
-> **Arch Linux note:** If you invoke `ghc` manually instead of `make`, pass `-dynamic` (or install `ghc-static`), because Arch's `ghc` package only ships dynamic libraries by default.
-
-## Interactive REPL & Project Workflow
+### Alternative: Docker (Linux / macOS / Windows — no local GHC needed)
+Note: the first `docker build` downloads `haskell:9.10-slim-bookworm` (~625 MB).
 
 ```bash
-# Start the interactive REPL (outputs logs to out/logs/ and diagrams to out/images/)
+# Linux / macOS
+docker build -t tuskell .
+docker run --rm -v "$PWD/out:/out" tuskell examples/sipser_full_tour.tsk --out /out
+docker run --rm -it -v "$PWD/out:/out" tuskell --out /out   # interactive REPL
+```
+
+```powershell
+# Windows PowerShell
+docker build -t tuskell .
+docker run --rm -v "${PWD}/out:/out" tuskell examples/sipser_full_tour.tsk --out /out
+docker run --rm -it -v "${PWD}/out:/out" tuskell --out /out
+```
+
+```cmd
+:: Windows Command Prompt (CMD)
+docker build -t tuskell .
+docker run --rm -v "%cd%/out:/out" tuskell examples/sipser_full_tour.tsk --out /out
+docker run --rm -it -v "%cd%/out:/out" tuskell --out /out
+```
+
+---
+
+## 2. How to Run Tuskell
+
+Replace `./build/tuskell` with `.\build\tuskell.exe` on Windows (or `tuskell` if installed on `PATH`).
+
+### A. Interactive REPL
+```bash
 ./build/tuskell
+```
+- Single-line commands (`alphabet`, `let`, `test`, `run`, `assert`, `to_regex`, `draw`, `trace`, `solve`, `reduce`, `profile`) run immediately and print results in the terminal.
+- Multi-line definitions (`dfa`, `nfa`, `mealy`, `cfg`, `pda`, `tm`, `pcp`, `sat`) collect lines until you press Enter on a **blank line**.
+- Diagrams (`draw`, `trace`, `reduce`) are saved to `out/images/` (`.dot` and `.png`) and logs to `out/logs/`; their file paths are printed in the terminal.
+- Built-in commands: `:load <file.tsk>`, `:env`, `:reset`, `:help`, `:quit`.
 
-# Scaffold a clean project separating code, logs, and images
+### B. Structured Project (keeps code, logs, and images separate)
+```bash
 ./build/tuskell new my_automata
 ./build/tuskell run my_automata     # runs src/main.tsk -> out/logs/ and out/images/
 ./build/tuskell check my_automata   # static & undecidability checks only
 ./build/tuskell test my_automata    # runs all tests/*.tsk
-
-# Or run a single .tsk file directly
-./build/tuskell examples/sipser_full_tour.tsk --out ./out
 ```
 
-Project layout created by `tuskell new <name>`:
+Layout created by `tuskell new my_automata`:
 ```text
 my_automata/
 ├── tuskell.toml
@@ -69,25 +114,28 @@ my_automata/
     └── images/       # Graphviz .dot and .png diagrams
 ```
 
-### REPL Commands
-- Single-line statements (`alphabet`, `let`, `test`, `run`, `assert`, `to_regex`, `draw`, `trace`, `solve`, `reduce`, `profile`) execute immediately.
-- Multi-line blocks (`dfa`, `nfa`, `mealy`, `cfg`, `pda`, `tm`, `pcp`, `sat`) collect lines until you enter a **blank line**.
-- `:load <file.tsk>` — load a file into the current REPL session
-- `:env` — list defined alphabets and machines/variables
-- `:reset` — clear the REPL session
-- `:help` / `:quit` — show help or exit
+### C. Single `.tsk` File
+```bash
+./build/tuskell examples/ch1_times3.tsk --out ./out
+./build/tuskell examples/sipser_full_tour.tsk --out ./out
+./build/tuskell examples/ch5_ch7_undecidability_errors.tsk --check-only
+```
+- Single-file mode writes all `.log`, `.dot`, and `.png` files directly into `--out` (default `./out`).
+- Flags: `--out <dir>`, `--check-only`, `--dump-tokens`, `--dump-ast`, `--help`.
 
-## Tuskell Syntax Guide
+---
 
-Comments start with `//`. Identifiers are case-sensitive; strings use double quotes `"..."`.
+## 3. Tuskell Syntax Guide
 
-### 1. Alphabets
+Comments start with `//`. Identifiers are case-sensitive; input strings use double quotes `"..."`.
+
+### Alphabets
 ```tuskell
 alphabet Bin = 0 1
 alphabet AB  = a b
 ```
 
-### 2. Regular Languages: DFA, NFA, Regex, Mealy
+### Regular Languages: `dfa`, `nfa`, `mealy`, `regex`, and `let`
 ```tuskell
 // DFA: each state lists symbol->target transitions
 dfa EvenOnes : Bin
@@ -100,34 +148,34 @@ nfa EndsWith01 : Bin
   state q1         1->q2
   accept state q2
 
-// Mealy transducer: input/output->target, with input -> output alphabets
+// Mealy transducer: input/output->target, with InputAlphabet -> OutputAlphabet
 mealy Times3 : Bin -> Bin
   start state c0   0/0->c0  1/1->c1
   state c1         0/1->c0  1/0->c2
   state c2         0/0->c1  1/1->c2
 
-// Regular expressions & algebraic machine operations
+// Regular expressions & machine algebra
 let R      = regex Bin "(0|1)*01"
 let D      = minimize(determinize(EndsWith01))
-let Both   = D & EvenOnes          // intersection
-let Either = D | EvenOnes          // union
-let Comp   = !EvenOnes             // complement
-let Seq    = (EvenOnes . D)*       // concatenation + Kleene star
+let Both   = D & EvenOnes                // intersection
+let Either = D | EvenOnes                // union
+let Comp   = !EvenOnes                   // complement
+let Seq    = (EvenOnes . D)*             // concatenation + Kleene star
 let Times9 = minimize(Times3 >> Times3)  // Mealy composition
 
-to_regex EvenOnes                  // GNFA state elimination -> regex
+to_regex EvenOnes                        // GNFA state elimination -> regex
 ```
 
-### 3. Context-Free Languages: CFG & PDA
+### Context-Free Languages: `cfg` and `pda`
 ```tuskell
 // CFG: `eps` denotes the empty string
 cfg AnBn : AB
   S -> a S b | eps
 
-let AnBn_CNF = cnf(AnBn)           // Chomsky Normal Form
-let AnBn_PDA = to_pda(AnBn)        // Sipser Lemma 2.21 CFG -> PDA
+let AnBn_CNF = cnf(AnBn)                 // Chomsky Normal Form
+let AnBn_PDA = to_pda(AnBn)              // Sipser Lemma 2.21 CFG -> PDA
 
-// PDA: input,pop/push->target (use `eps` for empty input/pop/push)
+// PDA: input,pop/push->target (`eps` for empty input/pop/push)
 pda BalancedAB : AB
   start state p0   eps,eps/$->p1
   state p1         a,eps/A->p1  b,A/eps->p2  eps,$/eps->p3
@@ -135,8 +183,8 @@ pda BalancedAB : AB
   accept state p3
 ```
 
-### 4. Turing Machines
-`_` is the blank tape symbol (must not be in the input alphabet); directions are `L` (left), `R` (right), `S` (stay).
+### Turing Machines: `tm`
+`_` is the blank tape symbol (must not be in the input alphabet). Head directions are `L` (left), `R` (right), `S` (stay). Left moves at cell 0 stay at cell 0 (Sipser's one-way infinite tape).
 ```tuskell
 alphabet ABC = a b c
 
@@ -150,7 +198,7 @@ tm AnBnCn : ABC
   reject state qrej
 ```
 
-### 5. PCP, 3SAT, and 3SAT $\le_P$ CLIQUE
+### PCP, 3SAT, and 3SAT $\le_P$ CLIQUE
 ```tuskell
 pcp SipserPCP
   tile b/ca
@@ -169,48 +217,35 @@ solve Sipser3SAT
 reduce Sipser3SAT to clique "ch7_3sat_clique"
 ```
 
-### 6. Testing, Assertions, Diagrams, Traces & Profiling
+### Testing, Assertions, Diagrams, Traces & Profiling
 ```tuskell
 // Membership & transducer tests
 test EvenOnes "1010"
-test Times3 "10100" -> "11110"     // expected output check for Mealy
-run AnBnCn "aabbcc" limit 5000     // optional step limit for PDA/TM
+test Times3 "10100" -> "11110"           // expected output check for Mealy
+run AnBnCn "aabbcc" limit 5000           // optional step limit for PDA/TM
 
-// Decidable property assertions (undecidable ones fail at compile time!)
+// Decidable property assertions (undecidable ones fail at compile time)
 assert equiv(R, EndsWith01)
 assert empty(D & !D)
 assert nonempty(EvenOnes)
 assert subset(Both, EvenOnes)
 assert infinite(EvenOnes)
 
-// Graphviz diagrams (.dot + .png), execution traces (.log + graph), and profiling
+// Diagrams (.dot + .png), traces (.log + graph), and complexity profiling
 draw EvenOnes
 trace AnBnCn "aabbcc" to "anbncn_trace.log"
 profile AnBnCn "abc" "aabbcc" "aaabbbccc"
 ```
 
-## Quick Start with Docker (Zero Local Setup)
+---
 
-```bash
-# 1. Build the Tuskell compiler container (GHC 9.10 + Graphviz, zero Hackage downloads)
-docker build -t tuskell .
+## 4. Sipser Book Coverage
 
-# 2. Run the full Sipser tour (Chapters 1, 2, 3, 4, 5, 7)
-docker run --rm -v "$PWD/out:/out" tuskell examples/sipser_full_tour.tsk --out /out
-
-# 3. Inspect generated Graphviz diagrams (.png/.dot) and execution logs (.log)
-ls -la out/
-cat out/ch3_tm_aabbcc.log
-cat out/AnBnCn_profile.log
-
-# 4. Start the interactive REPL inside Docker
-docker run --rm -it -v "$PWD/out:/out" tuskell --out /out
-
-# 5. Demo: Compile-time Undecidability & Closure Property Errors!
-docker run --rm tuskell examples/ch5_ch7_undecidability_errors.tsk --check-only
-
-# 6. Run individual chapter demos
-docker run --rm -v "$PWD/out:/out" tuskell examples/ch1_times3.tsk --out /out
-docker run --rm -v "$PWD/out:/out" tuskell examples/ch2_cfg_pda.tsk --out /out
-docker run --rm -v "$PWD/out:/out" tuskell examples/ch3_turing_and_complexity.tsk --out /out
-```
+| Sipser Chapter | Tuskell Constructs & Algorithms |
+| :--- | :--- |
+| **Ch. 1: Regular Languages** | `dfa`, `nfa`, `mealy`, `regex` (Thompson), `determinize`, `minimize`, `to_regex` (GNFA), `\|`, `&`, `!`, `.`, `*`, `>>` |
+| **Ch. 2: Context-Free Languages** | `cfg`, `cnf()` (Chomsky Normal Form), CYK $O(n^3)$ parser + parse trees, `to_pda()` (Lemma 2.21), `pda` |
+| **Ch. 3: Church-Turing Thesis** | `tm` (deterministic & nondeterministic), tape/head trace logs, Graphviz state diagrams |
+| **Ch. 4: Decidability** | `test` ($A_{\text{DFA}}$, $A_{\text{NFA}}$, $A_{\text{CFG}}$), `assert equiv` ($EQ_{\text{DFA}}$, Mealy), `empty`/`nonempty` ($E_{\text{DFA}}$, $E_{\text{CFG}}$), `subset`, `infinite` |
+| **Ch. 5 & 6: Undecidability** | Compile-time errors for undecidable operations ($EQ_{\text{CFG}}$, $EQ_{\text{PDA}}$, $E_{\text{TM}}$, $EQ_{\text{TM}}$, Rice's Theorem) & CFL non-closure (`!CFG`, `CFG & CFG`), plus `pcp` solver |
+| **Ch. 7–8: Complexity** | `sat` (DPLL solver + verifier), `reduce F to clique` (Theorem 7.32), `profile` (Time($n$) & Space($n$)) |
