@@ -1,0 +1,20 @@
+// Chapter 3 & 7-8: Turing Machine for { a^n b^n c^n } + Time/Space Profiler
+alphabet ABC = a b c
+
+tm AnBnCn : ABC
+  start state q0      a/X,R->q1   Y/Y,R->q4   _/_,R->qacc
+  state q1            a/a,R->q1   Y/Y,R->q1   b/Y,R->q2
+  state q2            b/b,R->q2   Z/Z,R->q2   c/Z,L->q3
+  state q3            a/a,L->q3   b/b,L->q3   Y/Y,L->q3   Z/Z,L->q3   X/X,R->q0
+  state q4            Y/Y,R->q4   Z/Z,R->q4   _/_,R->qacc
+  accept state qacc
+  reject state qrej
+
+test AnBnCn ""
+test AnBnCn "abc"
+test AnBnCn "aabbcc"
+test AnBnCn "aabbc"
+
+draw AnBnCn
+trace AnBnCn "aabbcc" to "anbncn_trace.log"
+profile AnBnCn "abc" "aabbcc" "aaabbbccc" "aaaabbbbcccc" "aaaaabbbbbccccc"

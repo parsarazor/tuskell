@@ -1,0 +1,18 @@
+// Chapter 2: Context-Free Grammars (CNF, CYK Parse Tree) & Pushdown Automata
+alphabet AB = a b
+
+cfg Palindrome : AB
+  S -> a S a | b S b | a | b | eps
+
+let Pal_CNF = cnf(Palindrome)
+let Pal_PDA = to_pda(Palindrome)
+
+assert nonempty(Palindrome)
+test Palindrome "abba"
+test Palindrome "aba"
+test Palindrome "abbb"
+
+draw Palindrome
+draw Pal_PDA "Pal_PDA"
+trace Palindrome "abba" to "palindrome_cyk.log"
+trace Pal_PDA "aba" to "palindrome_pda.log"

@@ -1,0 +1,524 @@
+module Eval
+  ( EvalResult(..)
+  , evalProgram
+  ) where
+
+import AST
+import Automata
+import Regex
+import CFG
+import PDA
+import TM
+import Decide
+import Dot
+import Trace
+import Control.Monad (foldM)
+import Data.Char (isAlphaNum)
+import Data.Maybe (fromMaybe)
+import qualified Data.Map.Strict as M
+import qualified Data.Set as S
+import System.Directory (createDirectoryIfMissing)
+import System.FilePath ((</>), dropExtension)
+
+data Value
+  = VDFA   DFA
+  | VNFA   NFA
+  | VMealy Mealy
+  | VCFG   CFG
+  | VPDA   PDA
+  | VTM    TM
+  | VPCP   PCP
+  | VSAT   SAT
+  deriving (Eq, Show)
+
+data RTEnv = RTEnv
+  { rtAlphas :: M.Map String (S.Set Char)
+  , rtVars   :: M.Map String Value
+  , rtLogs   :: [String]
+  , rtFailed :: Bool
+  }
+
+data EvalResult = EvalResult
+  { erSessionLog :: String
+  , erFailed     :: Bool
+  }
+
+defaultAlphaKey :: String
+defaultAlphaKey = "<default>"
+
+defaultStepLimit :: Int
+defaultStepLimit = 5000
+
+defaultPCPLimit :: Int
+defaultPCPLimit = 12
+
+sanitize :: String -> String
+sanitize = map (\c -> if isAlphaNum c || c == '_' || c == '-' then c else '_')
+
+toDir :: MoveDir -> TMDir
+toDir MLeft  = TML
+toDir MRight = TMR
+toDir MStay  = TMS
+
+buildMachine :: AutoKind -> S.Set Char -> S.Set Char -> [StateDecl] -> Value
+buildMachine kind inAlpha outAlpha states =
+  let idMap   = M.fromList (zip (map sdName states) [0..])
+      names   = M.fromList [ (sid, sname) | (sname, sid) <- M.toList idMap ]
+      startId = case filter sdStart states of
+                  (s0 : _) -> idMap M.! sdName s0
+                  []       -> 0
+      accSet  = S.fromList [ idMap M.! sdName st | st <- states, sdAccept st ]
+      rejSet  = S.fromList [ idMap M.! sdName st | st <- states, sdReject st ]
+  in case kind of
+       KDFA ->
+         let trans = M.fromList
+               [ ((idMap M.! sdName st, c), idMap M.! tgt)
+               | st <- states, td <- sdTrans st
+               , Just c <- [tdSym td], tgt : _ <- [tdTargets td]
+               ]
+             raw = DFA inAlpha startId accSet trans names Nothing
+         in VDFA (raw { dDead = detectDeadState raw })
+       KNFA ->
+         let trans = M.fromListWith S.union
+               [ ((idMap M.! sdName st, tdSym td), S.singleton (idMap M.! tgt))
+               | st <- states, td <- sdTrans st, tgt <- tdTargets td
+               ]
+         in VNFA (NFA inAlpha startId accSet trans names)
+       KMealy ->
+         let trans = M.fromList
+               [ ((idMap M.! sdName st, c), (outStr, idMap M.! tgt))
+               | st <- states, td <- sdTrans st
+               , Just c <- [tdSym td], Just outStr <- [tdOut td], tgt : _ <- [tdTargets td]
+               ]
+         in VMealy (Mealy inAlpha outAlpha startId trans names)
+       KPDA ->
+         let trans = M.fromListWith (++)
+               [ (idMap M.! sdName st, [PDATrans (tdSym td) (tdPop td) (splitPush (fromMaybe "" (tdOut td))) (idMap M.! tgt)])
+               | st <- states, td <- sdTrans st, tgt <- tdTargets td
+               ]
+         in VPDA (PDA inAlpha startId accSet trans names)
+       KTM ->
+         let trans = M.fromListWith (++)
+               [ ((idMap M.! sdName st, c), [TMTrans wCh (toDir d) (idMap M.! tgt)])
+               | st <- states, td <- sdTrans st
+               , Just c <- [tdSym td]
+               , Just (wCh : _) <- [tdOut td]
+               , Just d <- [tdDir td]
+               , tgt <- tdTargets td
+               ]
+         in VTM (TM inAlpha startId accSet rejSet trans names)
+  where
+    splitPush "" = []
+    splitPush s  = map (:[]) s
+
+buildCFG :: S.Set Char -> [CFGRuleDecl] -> CFG
+buildCFG alpha decls =
+  let lhsSet  = S.fromList (map crLhs decls)
+      startNT = case decls of
+                  (r : _) -> crLhs r
+                  []      -> "S"
+      toGSym s
+        | S.member s lhsSet = GNT s
+        | otherwise = case s of
+                        [c] -> GTM c
+                        _   -> GNT s
+      rules = [ (crLhs r, map toGSym alt) | r <- decls, alt <- crAlts r ]
+  in CFG alpha startNT lhsSet rules
+
+valueAsDFA :: Value -> DFA
+valueAsDFA (VDFA d) = d
+valueAsDFA (VNFA n) = determinize n
+valueAsDFA _        = error "Internal type error: expected DFA/NFA"
+
+valueAsNFA :: Value -> NFA
+valueAsNFA (VNFA n) = n
+valueAsNFA (VDFA d) = dfaToNFA d
+valueAsNFA _        = error "Internal type error: expected DFA/NFA"
+
+evalExpr :: RTEnv -> Expr -> Value
+evalExpr env (EVar _ name) = rtVars env M.! name
+evalExpr env (ERegex _ mAlpha pat) =
+  let aKey  = fromMaybe defaultAlphaKey mAlpha
+      alpha = rtAlphas env M.! aKey
+  in case regexToNFA alpha pat of
+       Right n  -> VNFA n
+       Left err -> error ("Internal regex error: " ++ err)
+evalExpr env (EDeterminize _ e) =
+  case evalExpr env e of
+    VDFA d -> VDFA d
+    VNFA n -> VDFA (determinize n)
+    v      -> v
+evalExpr env (EMinimize _ e) =
+  case evalExpr env e of
+    VMealy m -> VMealy (minimizeMealy m)
+    other    -> VDFA (minimize (valueAsDFA other))
+evalExpr env (ECNF _ e) =
+  case evalExpr env e of
+    VCFG g -> VCFG (toCNF g)
+    _      -> error "Internal type error: cnf() requires CFG"
+evalExpr env (EToPDA _ e) =
+  case evalExpr env e of
+    VCFG g -> VPDA (cfgToPDA g)
+    _      -> error "Internal type error: to_pda() requires CFG"
+evalExpr env (EComplement _ e) =
+  VDFA (complementDFA (valueAsDFA (evalExpr env e)))
+evalExpr env (EStar _ e) =
+  VNFA (starNFA (valueAsNFA (evalExpr env e)))
+evalExpr env (EConcat _ e1 e2) =
+  VNFA (concatNFA (valueAsNFA (evalExpr env e1)) (valueAsNFA (evalExpr env e2)))
+evalExpr env (EIntersect _ e1 e2) =
+  VDFA (productDFA (&&) (valueAsDFA (evalExpr env e1)) (valueAsDFA (evalExpr env e2)))
+evalExpr env (EUnion _ e1 e2) =
+  VDFA (productDFA (||) (valueAsDFA (evalExpr env e1)) (valueAsDFA (evalExpr env e2)))
+evalExpr env (ECompose _ e1 e2) =
+  case (evalExpr env e1, evalExpr env e2) of
+    (VMealy m1, VMealy m2) -> VMealy (composeMealy m1 m2)
+    _ -> error "Internal type error: composition '>>' requires Mealy"
+
+logLine :: String -> RTEnv -> RTEnv
+logLine s env = env { rtLogs = rtLogs env ++ [s] }
+
+describeVal :: Value -> String
+describeVal (VDFA d)   = "DFA (" ++ show (dfaStateCount d) ++ " states)"
+describeVal (VNFA n)   = "NFA (" ++ show (nfaStateCount n) ++ " states)"
+describeVal (VMealy m) = "Mealy (" ++ show (mealyStateCount m) ++ " states)"
+describeVal (VCFG g)   = "CFG (" ++ show (cfgRuleCount g) ++ " rules)"
+describeVal (VPDA p)   = "PDA (" ++ show (pdaStateCount p) ++ " states)"
+describeVal (VTM t)    = "TM (" ++ show (tmStateCount t) ++ " states)"
+describeVal (VPCP p)   = "PCP (" ++ show (length (pcpTiles p)) ++ " tiles)"
+describeVal (VSAT s)   = "SAT (" ++ show (length (satClauses s)) ++ " clauses)"
+
+evalProgram :: FilePath -> Program -> IO EvalResult
+evalProgram outDir decls = do
+  createDirectoryIfMissing True outDir
+  let initEnv = RTEnv M.empty M.empty [] False
+  finalEnv <- foldM (stepDecl outDir) initEnv decls
+  let sessionText = unlines (rtLogs finalEnv)
+      sessionPath = outDir </> "session.log"
+  writeFile sessionPath sessionText
+  putStrLn $ "[LOG] Combined session log saved to " ++ sessionPath
+  return (EvalResult sessionText (rtFailed finalEnv))
+
+stepDecl :: FilePath -> RTEnv -> Decl -> IO RTEnv
+stepDecl _ env (DAlphabet _ mName syms) = do
+  let key = fromMaybe defaultAlphaKey mName
+  return env { rtAlphas = M.insert key (S.fromList syms) (rtAlphas env) }
+
+stepDecl _ env (DMachine _ kind mname mInAlpha mOutAlpha states) = do
+  let inKey    = fromMaybe defaultAlphaKey mInAlpha
+      outKey   = fromMaybe inKey mOutAlpha
+      inAlpha  = rtAlphas env M.! inKey
+      outAlpha = rtAlphas env M.! outKey
+      v        = buildMachine kind inAlpha outAlpha states
+      info     = "[DEF]  " ++ mname ++ " : " ++ describeVal v
+  putStrLn info
+  return $ logLine info (env { rtVars = M.insert mname v (rtVars env) })
+
+stepDecl _ env (DCFG _ gname mAlpha rules) = do
+  let key   = fromMaybe defaultAlphaKey mAlpha
+      alpha = rtAlphas env M.! key
+      g     = buildCFG alpha rules
+      v     = VCFG g
+      info  = "[DEF]  " ++ gname ++ " : " ++ describeVal v
+  putStrLn info
+  return $ logLine info (env { rtVars = M.insert gname v (rtVars env) })
+
+stepDecl _ env (DPCP _ name tiles) = do
+  let v    = VPCP (PCP name tiles)
+      info = "[DEF]  " ++ name ++ " : " ++ describeVal v
+  putStrLn info
+  return $ logLine info (env { rtVars = M.insert name v (rtVars env) })
+
+stepDecl _ env (DSAT _ name clauses) = do
+  let toLit (LPos x) = Pos x
+      toLit (LNeg x) = Neg x
+      v    = VSAT (SAT name (map (map toLit) clauses))
+      info = "[DEF]  " ++ name ++ " : " ++ describeVal v
+  putStrLn info
+  return $ logLine info (env { rtVars = M.insert name v (rtVars env) })
+
+stepDecl _ env (DLet _ vname expr) = do
+  let v    = evalExpr env expr
+      info = "[LET]  " ++ vname ++ " = " ++ exprLabel expr ++ "  -> " ++ describeVal v
+  putStrLn info
+  return $ logLine info (env { rtVars = M.insert vname v (rtVars env) })
+
+stepDecl _ env (DRun ln expr inp mLim) = do
+  let v   = evalExpr env expr
+      lim = fromMaybe defaultStepLimit mLim
+      lbl = exprLabel expr
+  case v of
+    VMealy m -> case mealyRun m inp of
+      Right o -> emitLine ("[RUN]  line " ++ show ln ++ ": " ++ lbl ++ "(" ++ show inp ++ ") => " ++ show o) env
+      Left e  -> emitFail ("[RUN ERROR] line " ++ show ln ++ ": " ++ lbl ++ "(" ++ show inp ++ ") => " ++ e) env
+    VTM tm ->
+      let res = runTM lim tm inp
+      in emitLine ("[RUN]  line " ++ show ln ++ ": " ++ lbl ++ "(" ++ show inp ++ ") => "
+                   ++ show (tmrVerdict res) ++ " | tape=" ++ show (tmrFinalTape res)
+                   ++ " (steps=" ++ show (tmrSteps res) ++ ", cells=" ++ show (tmrCellsUsed res) ++ ")") env
+    _ -> stepDecl "" env (DTest ln expr inp Nothing mLim)
+
+stepDecl _ env (DTest ln expr inp mExp mLim) = do
+  let v   = evalExpr env expr
+      lim = fromMaybe defaultStepLimit mLim
+      lbl = exprLabel expr
+  case v of
+    VDFA d ->
+      emitLine ("[TEST] line " ++ show ln ++ ": " ++ lbl ++ " on " ++ show inp
+                ++ " => " ++ if dfaAccepts d inp then "ACCEPT" else "REJECT") env
+    VNFA n ->
+      emitLine ("[TEST] line " ++ show ln ++ ": " ++ lbl ++ " on " ++ show inp
+                ++ " => " ++ if nfaAccepts n inp then "ACCEPT" else "REJECT") env
+    VMealy m ->
+      case mealyRun m inp of
+        Left err -> emitFail ("[TEST FAIL] line " ++ show ln ++ ": " ++ lbl ++ " => " ++ err) env
+        Right o  -> case mExp of
+          Nothing -> emitLine ("[TEST] line " ++ show ln ++ ": " ++ lbl ++ "(" ++ show inp ++ ") => " ++ show o) env
+          Just ex | o == ex   -> emitLine ("[TEST PASS] line " ++ show ln ++ ": " ++ lbl ++ "(" ++ show inp ++ ") == " ++ show ex) env
+                  | otherwise -> emitFail ("[TEST FAIL] line " ++ show ln ++ ": " ++ lbl ++ "(" ++ show inp ++ ") => got " ++ show o ++ ", expected " ++ show ex) env
+    VCFG g ->
+      let ok = case cykParse g inp of Just _ -> True; Nothing -> False
+      in emitLine ("[TEST] line " ++ show ln ++ ": " ++ lbl ++ " (CYK) on " ++ show inp
+                   ++ " => " ++ if ok then "ACCEPT" else "REJECT") env
+    VPDA p ->
+      let res = runPDA lim p inp
+          verdict = if pdaTimedOut res then "TIMEOUT" else if pdaAccepted res then "ACCEPT" else "REJECT"
+      in emitLine ("[TEST] line " ++ show ln ++ ": " ++ lbl ++ " (PDA) on " ++ show inp
+                   ++ " => " ++ verdict ++ " (configs=" ++ show (pdaConfigsUsed res)
+                   ++ ", max_stack=" ++ show (pdaMaxStack res) ++ ")") env
+    VTM tm ->
+      let res = runTM lim tm inp
+          verdict = case tmrVerdict res of
+                      TMAccept    -> "ACCEPT"
+                      TMReject    -> "REJECT"
+                      TMTimeout k -> "TIMEOUT(" ++ show k ++ ")"
+      in emitLine ("[TEST] line " ++ show ln ++ ": " ++ lbl ++ " (TM) on " ++ show inp
+                   ++ " => " ++ verdict ++ " (steps=" ++ show (tmrSteps res)
+                   ++ ", cells=" ++ show (tmrCellsUsed res) ++ ")") env
+    _ -> emitFail ("[TEST ERROR] line " ++ show ln ++ ": cannot run 'test' on " ++ describeVal v) env
+
+stepDecl _ env (DAssert ln akind) = case akind of
+  AEquiv e1 e2 ->
+    case (evalExpr env e1, evalExpr env e2) of
+      (VMealy m1, VMealy m2) ->
+        case mealyEquivalent m1 m2 of
+          Right () -> emitLine ("[ASSERT PASS] line " ++ show ln ++ ": equiv(" ++ exprLabel e1 ++ ", " ++ exprLabel e2 ++ ") => EQUIVALENT") env
+          Left w   -> emitFail ("[ASSERT FAIL] line " ++ show ln ++ ": equiv(" ++ exprLabel e1 ++ ", " ++ exprLabel e2 ++ ") => NOT EQUIVALENT (witness: " ++ show w ++ ")") env
+      (v1, v2) ->
+        case dfaEquivalent (valueAsDFA v1) (valueAsDFA v2) of
+          Right () -> emitLine ("[ASSERT PASS] line " ++ show ln ++ ": equiv(" ++ exprLabel e1 ++ ", " ++ exprLabel e2 ++ ") => EQUIVALENT") env
+          Left w   -> emitFail ("[ASSERT FAIL] line " ++ show ln ++ ": equiv(" ++ exprLabel e1 ++ ", " ++ exprLabel e2 ++ ") => NOT EQUIVALENT (witness: " ++ show w ++ ")") env
+
+  AEmpty e ->
+    case evalExpr env e of
+      VCFG g ->
+        if cfgIsEmpty g
+          then emitLine ("[ASSERT PASS] line " ++ show ln ++ ": empty(" ++ exprLabel e ++ ") => EMPTY (E_CFG)") env
+          else emitFail ("[ASSERT FAIL] line " ++ show ln ++ ": empty(" ++ exprLabel e ++ ") => NON-EMPTY (E_CFG)") env
+      v ->
+        case dfaIsEmpty (valueAsDFA v) of
+          Nothing -> emitLine ("[ASSERT PASS] line " ++ show ln ++ ": empty(" ++ exprLabel e ++ ") => EMPTY (E_DFA)") env
+          Just w  -> emitFail ("[ASSERT FAIL] line " ++ show ln ++ ": empty(" ++ exprLabel e ++ ") => NON-EMPTY (witness: " ++ show w ++ ")") env
+
+  ANonEmpty e ->
+    case evalExpr env e of
+      VCFG g ->
+        if not (cfgIsEmpty g)
+          then emitLine ("[ASSERT PASS] line " ++ show ln ++ ": nonempty(" ++ exprLabel e ++ ") => NON-EMPTY (E_CFG)") env
+          else emitFail ("[ASSERT FAIL] line " ++ show ln ++ ": nonempty(" ++ exprLabel e ++ ") => EMPTY (E_CFG)") env
+      v ->
+        case dfaIsEmpty (valueAsDFA v) of
+          Just w  -> emitLine ("[ASSERT PASS] line " ++ show ln ++ ": nonempty(" ++ exprLabel e ++ ") => NON-EMPTY (witness: " ++ show w ++ ")") env
+          Nothing -> emitFail ("[ASSERT FAIL] line " ++ show ln ++ ": nonempty(" ++ exprLabel e ++ ") => EMPTY") env
+
+  ASubset e1 e2 ->
+    case dfaSubset (valueAsDFA (evalExpr env e1)) (valueAsDFA (evalExpr env e2)) of
+      Right () -> emitLine ("[ASSERT PASS] line " ++ show ln ++ ": subset(" ++ exprLabel e1 ++ ", " ++ exprLabel e2 ++ ") => TRUE") env
+      Left w   -> emitFail ("[ASSERT FAIL] line " ++ show ln ++ ": subset(" ++ exprLabel e1 ++ ", " ++ exprLabel e2 ++ ") => FALSE (counterexample: " ++ show w ++ ")") env
+
+  AInfinite e ->
+    if dfaIsInfinite (valueAsDFA (evalExpr env e))
+      then emitLine ("[ASSERT PASS] line " ++ show ln ++ ": infinite(" ++ exprLabel e ++ ") => INFINITE") env
+      else emitFail ("[ASSERT FAIL] line " ++ show ln ++ ": infinite(" ++ exprLabel e ++ ") => FINITE") env
+
+stepDecl outDir env (DDraw _ expr mCustom) = do
+  let v        = evalExpr env expr
+      lbl      = exprLabel expr
+      baseName = sanitize (fromMaybe lbl mCustom)
+      basePath = outDir </> baseName
+  case v of
+    VDFA d   -> drawDot lbl basePath (dfaToDot lbl S.empty S.empty d) env
+    VNFA n   -> drawDot lbl basePath (nfaToDot lbl S.empty S.empty n) env
+    VMealy m -> drawDot lbl basePath (mealyToDot lbl S.empty S.empty m) env
+    VPDA p   -> drawDot lbl basePath (pdaToDot lbl S.empty S.empty p) env
+    VTM tm   -> drawDot lbl basePath (tmToDot lbl S.empty S.empty tm) env
+    VCFG g   -> do
+      let txtPath = basePath ++ "_cfg.txt"
+      writeFile txtPath (formatCFG g ++ "\n--- CNF ---\n" ++ formatCFG (toCNF g))
+      emitLine ("[DRAW] " ++ lbl ++ " (CFG) -> wrote grammar & CNF to " ++ txtPath) env
+    _        -> emitLine ("[DRAW] skipped unsupported type for " ++ lbl) env
+
+stepDecl outDir env (DTrace _ expr inp mLogPath mLim) = do
+  let v          = evalExpr env expr
+      lbl        = exprLabel expr
+      lim        = fromMaybe defaultStepLimit mLim
+      defaultLog = sanitize lbl ++ "_trace.log"
+      logFile    = outDir </> fromMaybe defaultLog mLogPath
+      graphBase  = dropExtension logFile ++ "_trace"
+  case v of
+    VDFA d -> do
+      let tr = traceDFA lbl d inp
+          lt = formatTraceLog tr
+      writeFile logFile lt
+      gRes <- exportGraph graphBase (dfaToDot (lbl ++ " [trace: " ++ inp ++ "]") (trVisitedNodes tr) (trVisitedEdges tr) d)
+      finishTrace lbl inp (if trAccepted tr then "ACCEPT" else "REJECT") logFile gRes lt env
+    VNFA n -> do
+      let tr = traceNFA lbl n inp
+          lt = formatTraceLog tr
+      writeFile logFile lt
+      gRes <- exportGraph graphBase (nfaToDot (lbl ++ " [trace: " ++ inp ++ "]") (trVisitedNodes tr) (trVisitedEdges tr) n)
+      finishTrace lbl inp (if trAccepted tr then "ACCEPT" else "REJECT") logFile gRes lt env
+    VMealy m -> do
+      let tr = traceMealy lbl m inp
+          lt = formatTraceLog tr
+      writeFile logFile lt
+      gRes <- exportGraph graphBase (mealyToDot (lbl ++ " [trace: " ++ inp ++ "]") (trVisitedNodes tr) (trVisitedEdges tr) m)
+      finishTrace lbl inp ("OUT=" ++ show (fromMaybe "" (trOutput tr))) logFile gRes lt env
+    VCFG g -> do
+      let mTree = cykParse g inp
+          lt    = formatCFGTraceLog lbl g inp mTree
+      writeFile logFile lt
+      gRes <- case mTree of
+        Just pt -> exportGraph (dropExtension logFile ++ "_parsetree") (parseTreeToDot (lbl ++ " parse(" ++ inp ++ ")") pt)
+        Nothing -> return (Left "no parse tree (rejected)")
+      finishTrace lbl inp (maybe "REJECT" (const "ACCEPT") mTree) logFile gRes lt env
+    VPDA p -> do
+      let res = runPDA lim p inp
+          lt  = formatPDATraceLog lbl p inp res
+          verd = if pdaTimedOut res then "TIMEOUT" else if pdaAccepted res then "ACCEPT" else "REJECT"
+      writeFile logFile lt
+      gRes <- exportGraph graphBase (pdaToDot (lbl ++ " [trace: " ++ inp ++ "]") (pdaVisitedNodes res) (pdaVisitedEdges res) p)
+      finishTrace lbl inp verd logFile gRes lt env
+    VTM tm -> do
+      let res  = runTM lim tm inp
+          lt   = formatTMTraceLog lbl tm inp res
+          verd = show (tmrVerdict res)
+      writeFile logFile lt
+      gRes <- exportGraph graphBase (tmToDot (lbl ++ " [trace: " ++ inp ++ "]") (tmrVisitedNodes res) (tmrVisitedEdges res) tm)
+      finishTrace lbl inp verd logFile gRes lt env
+    _ -> emitLine ("[TRACE] unsupported type for " ++ lbl) env
+
+stepDecl _ env (DToRegex ln expr) = do
+  let d   = minimize (valueAsDFA (evalExpr env expr))
+      reg = dfaToRegex d
+  emitLine ("[REGEX] line " ++ show ln ++ ": to_regex(" ++ exprLabel expr ++ ") => " ++ reg) env
+
+stepDecl outDir env (DSolve _ name mLim) =
+  case rtVars env M.! name of
+    VPCP pcp -> do
+      let lim = fromMaybe defaultPCPLimit mLim
+          res = solvePCP lim pcp
+          lt  = formatPCPLog pcp lim res
+          lf  = outDir </> (sanitize name ++ "_pcp.log")
+      writeFile lf lt
+      let summary = case res of
+            Right sol -> "[SOLVE PCP] " ++ name ++ " => MATCH " ++ show (pcpIndices sol)
+                         ++ " (" ++ pcpMatched sol ++ ") [saved " ++ lf ++ "]"
+            Left ex   -> "[SOLVE PCP] " ++ name ++ " => NO MATCH within depth " ++ show lim
+                         ++ " (explored " ++ show ex ++ ") [saved " ++ lf ++ "]"
+      putStrLn summary
+      return (logLine (summary ++ "\n" ++ lt) env)
+    VSAT sat -> do
+      let res = solveSAT sat
+          lt  = formatSATLog sat res
+          lf  = outDir </> (sanitize name ++ "_sat.log")
+      writeFile lf lt
+      let summary = case res of
+            SATUnsat -> "[SOLVE SAT] " ++ name ++ " => UNSATISFIABLE [saved " ++ lf ++ "]"
+            SATModel envM ->
+              "[SOLVE SAT] " ++ name ++ " => SATISFIABLE " ++ show (M.toList envM)
+              ++ " (verified=" ++ show (verifySAT sat envM) ++ ") [saved " ++ lf ++ "]"
+      putStrLn summary
+      return (logLine (summary ++ "\n" ++ lt) env)
+    _ -> emitLine ("[SOLVE] unsupported target " ++ name) env
+
+stepDecl outDir env (DReduce _ name _ mCustom) =
+  case rtVars env M.! name of
+    VSAT sat -> do
+      let red      = reduceSATToClique sat
+          baseName = sanitize (fromMaybe (name ++ "_clique") mCustom)
+          basePath = outDir </> baseName
+          lf       = basePath ++ ".log"
+          lt       = formatCliqueLog red
+      writeFile lf lt
+      gRes <- exportGraph basePath (cliqueToDot red)
+      let gInfo = case gRes of Right p -> p; Left s -> s
+          msg   = "[REDUCE 3SAT->CLIQUE] " ++ name ++ " -> k=" ++ show (crK red)
+                  ++ ", |V|=" ++ show (length (crNodes red))
+                  ++ ", |E|=" ++ show (length (crEdges red))
+                  ++ ", clique=" ++ show (crClique red)
+                  ++ " (" ++ gInfo ++ ", " ++ lf ++ ")"
+      putStrLn msg
+      return (logLine (msg ++ "\n" ++ lt) env)
+    _ -> emitLine ("[REDUCE] unsupported source " ++ name) env
+
+stepDecl outDir env (DProfile _ expr inputs mLim) = do
+  let v    = evalExpr env expr
+      lbl  = exprLabel expr
+      lim  = fromMaybe defaultStepLimit mLim
+      (kind, rows) = case v of
+        VTM tm ->
+          ( "TM"
+          , [ let r = runTM lim tm s
+                  vd = case tmrVerdict r of TMAccept -> "ACCEPT"; TMReject -> "REJECT"; TMTimeout _ -> "TIMEOUT"
+              in (s, length s, vd, tmrSteps r, tmrCellsUsed r)
+            | s <- inputs ]
+          )
+        VPDA p ->
+          ( "PDA"
+          , [ let r = runPDA lim p s
+                  vd = if pdaTimedOut r then "TIMEOUT" else if pdaAccepted r then "ACCEPT" else "REJECT"
+              in (s, length s, vd, pdaConfigsUsed r, pdaMaxStack r)
+            | s <- inputs ]
+          )
+        VDFA d ->
+          ( "DFA"
+          , [ (s, length s, if dfaAccepts d s then "ACCEPT" else "REJECT", length s, 1)
+            | s <- inputs ]
+          )
+        VNFA n ->
+          ( "NFA"
+          , [ (s, length s, if nfaAccepts n s then "ACCEPT" else "REJECT", length s, nfaStateCount n)
+            | s <- inputs ]
+          )
+        _ -> ("OTHER", [])
+      lt = formatProfileLog lbl kind rows
+      lf = outDir </> (sanitize lbl ++ "_profile.log")
+  writeFile lf lt
+  putStrLn $ "[PROFILE] " ++ lbl ++ " (" ++ kind ++ ") saved to " ++ lf
+  putStr lt
+  return (logLine lt env)
+
+emitLine :: String -> RTEnv -> IO RTEnv
+emitLine msg env = putStrLn msg >> return (logLine msg env)
+
+emitFail :: String -> RTEnv -> IO RTEnv
+emitFail msg env = putStrLn msg >> return (logLine msg (env { rtFailed = True }))
+
+drawDot :: String -> FilePath -> String -> RTEnv -> IO RTEnv
+drawDot lbl basePath dotSrc env = do
+  res <- exportGraph basePath dotSrc
+  let msg = case res of
+              Right png -> "[DRAW] " ++ lbl ++ " -> " ++ basePath ++ ".dot, " ++ png
+              Left note -> "[DRAW] " ++ lbl ++ " -> " ++ note
+  emitLine msg env
+
+finishTrace :: String -> String -> String -> FilePath -> Either String FilePath -> String -> RTEnv -> IO RTEnv
+finishTrace lbl inp outcome logFile gRes logText env = do
+  let gInfo = case gRes of
+                Right png -> " + graph " ++ png
+                Left note -> " (" ++ note ++ ")"
+      summary = "[TRACE] " ++ lbl ++ " on " ++ show inp ++ " => " ++ outcome
+                ++ " (saved " ++ logFile ++ gInfo ++ ")"
+  putStrLn summary
+  return (logLine (summary ++ "\n" ++ logText) env)

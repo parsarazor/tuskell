@@ -1,0 +1,25 @@
+// Chapter 1: Mealy Multiplier f(x) = 3x and f(x) = 9x
+alphabet Bin = 0 1
+
+mealy Times3 : Bin -> Bin
+  start state c0     0/0->c0    1/1->c1
+  state c1           0/1->c0    1/0->c2
+  state c2           0/0->c1    1/1->c2
+
+let Times9    = Times3 >> Times3
+let Times9Min = minimize(Times9)
+
+assert equiv(Times9, Times9Min)
+
+// LSB-first binary with 2 trailing 0s to flush carry:
+// 5 ("10100") -> 15 ("11110"), 6 ("01100") -> 18 ("01001"), 7 ("11100") -> 21 ("10101")
+test Times3 "10100" -> "11110"
+test Times3 "01100" -> "01001"
+test Times3 "11100" -> "10101"
+test Times9 "1010000" -> "1011010"
+
+run Times3 "10100"
+draw Times3
+draw Times9Min "Times9Min"
+trace Times3 "10100" to "times3_x5.log"
+trace Times9Min "1010000" to "times9_x5.log"

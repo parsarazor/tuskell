@@ -1,0 +1,44 @@
+// =========================================================================
+// TUSKELL Static Type & Undecidability Checker Demo (Sipser Chapters 2, 4, 5)
+// Run with: tuskell examples/ch5_ch7_undecidability_errors.tsk --check-only
+// =========================================================================
+
+alphabet AB = a b
+
+cfg G1 : AB
+  S -> a S b | eps
+
+cfg G2 : AB
+  S -> a S | b S | eps
+
+pda P1 : AB
+  start state q0      eps,eps/$->q1
+  state q1            a,eps/A->q1    b,A/eps->q1    eps,$/eps->q2
+  accept state q2
+
+tm T1 : AB
+  start state q0      a/a,R->q0      _/_,R->qacc
+  accept state qacc
+
+tm T2 : AB
+  start state q0      b/b,R->q0      _/_,R->qacc
+  accept state qacc
+
+// 1. Closure Error (Sipser Ch. 2): CFLs are NOT closed under complement or intersection
+let BadComp  = !G1
+let BadInter = G1 & G2
+
+// 2. Theoretical Impossibility (Sipser Ch. 2.4): PDAs cannot be determinized in general
+let BadDet = determinize(P1)
+
+// 3. Undecidability Error (Sipser Theorem 5.13): EQ_CFG is undecidable
+assert equiv(G1, G2)
+
+// 4. Undecidability Error (Sipser Theorem 5.2): E_TM is undecidable
+assert empty(T1)
+
+// 5. Undecidability Error (Sipser Theorem 5.4 / Rice's Theorem): EQ_TM is undecidable
+assert equiv(T1, T2)
+
+// 6. Undecidability Error (Rice's Theorem): Minimizing a TM is undecidable
+let BadMin = minimize(T1)

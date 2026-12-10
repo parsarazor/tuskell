@@ -1,0 +1,117 @@
+// =========================================================================
+// TUSKELL — Complete Tour of Sipser's "Introduction to the Theory of Computation"
+// Covers Chapters 1, 2, 3, 4, 5, and 7 in a single executable program!
+// =========================================================================
+
+alphabet Bin = 0 1
+alphabet AB  = a b
+alphabet ABC = a b c
+
+// -------------------------------------------------------------------------
+// CHAPTER 1: Regular Languages (DFA, NFA, Regex, GNFA, Mealy 3x & 9x)
+// -------------------------------------------------------------------------
+dfa EvenOnes : Bin
+  start accept Even   0->Even    1->Odd
+  state Odd           0->Odd     1->Even
+
+nfa EndsWith01 : Bin
+  start state q0      0->q0,q1   1->q0
+  state q1            1->q2
+  accept state q2
+
+let R_01   = regex Bin "(0|1)*01"
+let D_01   = minimize(determinize(EndsWith01))
+let Both   = minimize(D_01 & EvenOnes)
+let Concat = (EvenOnes . EndsWith01)*
+
+// GNFA State Elimination (Sipser Lemma 1.60: DFA -> Regex)
+to_regex EvenOnes
+to_regex D_01
+
+// Chapter 4.1 Decidable Properties (EQ_DFA, E_DFA, SUBSET, INFINITE)
+assert equiv(R_01, EndsWith01)
+assert equiv(EndsWith01, D_01)
+assert nonempty(Both)
+assert subset(Both, EvenOnes)
+assert infinite(Both)
+
+// Binary Multiplier f(x) = 3x and 9x = Times3 >> Times3 (Mealy Transducer)
+mealy Times3 : Bin -> Bin
+  start state c0      0/0->c0    1/1->c1
+  state c1            0/1->c0    1/0->c2
+  state c2            0/0->c1    1/1->c2
+
+let Times9 = minimize(Times3 >> Times3)
+test Times3 "10100" -> "11110"
+test Times9 "1010000" -> "1011010"
+draw Times3
+trace Times3 "10100" to "ch1_times3_x5.log"
+
+// -------------------------------------------------------------------------
+// CHAPTER 2: Context-Free Languages (CFG -> CNF, CYK Parse Tree, CFG -> PDA)
+// -------------------------------------------------------------------------
+cfg AnBn : AB
+  S -> a S b | eps
+
+let AnBn_CNF = cnf(AnBn)
+let AnBn_PDA = to_pda(AnBn)
+
+assert nonempty(AnBn)
+test AnBn "aabb"
+test AnBn "aaabbb"
+test AnBn "aab"
+
+trace AnBn "aabb" to "ch2_anbn_cyk.log"
+
+pda BalancedAB : AB
+  start state p0      eps,eps/$->p1
+  state p1            a,eps/A->p1    b,A/eps->p2    eps,$/eps->p3
+  state p2            b,A/eps->p2    eps,$/eps->p3
+  accept state p3
+
+test BalancedAB "aaabbb"
+test BalancedAB "aab"
+draw BalancedAB
+trace BalancedAB "aabb" to "ch2_pda_aabb.log"
+
+// -------------------------------------------------------------------------
+// CHAPTER 3: Turing Machines (L = { a^n b^n c^n | n >= 0 }, Non-CFL!)
+// -------------------------------------------------------------------------
+tm AnBnCn : ABC
+  start state q0      a/X,R->q1   Y/Y,R->q4   _/_,R->qacc
+  state q1            a/a,R->q1   Y/Y,R->q1   b/Y,R->q2
+  state q2            b/b,R->q2   Z/Z,R->q2   c/Z,L->q3
+  state q3            a/a,L->q3   b/b,L->q3   Y/Y,L->q3   Z/Z,L->q3   X/X,R->q0
+  state q4            Y/Y,R->q4   Z/Z,R->q4   _/_,R->qacc
+  accept state qacc
+  reject state qrej
+
+test AnBnCn "aabbcc"
+test AnBnCn "aabbc"
+draw AnBnCn
+trace AnBnCn "aabbcc" to "ch3_tm_aabbcc.log"
+
+// Chapter 7-8 Empirical Time(n) & Space(n) Complexity Profiler
+profile AnBnCn "abc" "aabbcc" "aaabbbccc" "aaaabbbbcccc"
+
+// -------------------------------------------------------------------------
+// CHAPTER 5: Post Correspondence Problem (Sipser Example 5.18)
+// -------------------------------------------------------------------------
+pcp SipserPCP
+  tile b/ca
+  tile a/ab
+  tile ca/a
+  tile abc/c
+
+solve SipserPCP limit 10
+
+// -------------------------------------------------------------------------
+// CHAPTER 7: NP-Completeness (3SAT DPLL Solver + 3SAT <=_P CLIQUE Thm 7.32)
+// -------------------------------------------------------------------------
+sat Sipser3SAT
+  clause x1 | x1 | x2
+  clause !x1 | !x2 | !x2
+  clause !x1 | x2 | x2
+
+solve Sipser3SAT
+reduce Sipser3SAT to clique "ch7_3sat_clique"
