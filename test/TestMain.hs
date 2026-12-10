@@ -17,8 +17,9 @@ import Control.Monad (unless)
 import Data.List (isInfixOf)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
+import GHC.IO.Encoding (setFileSystemEncoding, setLocaleEncoding, utf8)
 import System.CPUTime (getCPUTime)
-import System.Directory (createDirectory, createDirectoryLink, doesFileExist, getTemporaryDirectory, removeDirectoryRecursive)
+import System.Directory (createDirectory, createDirectoryLink, createFileLink, doesFileExist, getTemporaryDirectory, removeDirectoryRecursive)
 import System.Exit (exitFailure, exitSuccess)
 import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr)
@@ -58,6 +59,8 @@ runTests tests = go tests (0 :: Int) (0 :: Int)
 
 main :: IO ()
 main = do
+  setLocaleEncoding utf8
+  setFileSystemEncoding utf8
   putStrLn "=== Tuskell Regression & Theory Test Suite ==="
   runTests
     [ ("Semantic: CFG undefined terminal cites alphabet name", testCFGAlphaError)
@@ -72,6 +75,7 @@ main = do
     , ("PDA: stack deeper than 64 symbols does not falsely reject", testPdaDeepStack)
     , ("TM: deterministic left move at cell 0 stays at 0 (Sipser)", testTMLeftBoundary)
     , ("TM: nondeterministic looping branch times out instead of rejecting", testNTMLoopTimeout)
+    , ("TM: nondeterministic cross-branch cycle times out instead of rejecting", testNTMCrossBranchCycleTimeout)
     , ("TM: nondeterministic converging halting branches reject (no false timeout)", testNTMConvergingReject)
     , ("TM: nondeterministic profile counts merged branches accurately", testNTMProfileMergedBranch)
     , ("TM: nondeterministic profile reports timeout if any branch does not halt", testNTMProfileIncompleteTimeout)
@@ -80,11 +84,14 @@ main = do
     , ("PCP: limit 0 does not return a 1-tile match", testPCPLimitZero)
     , ("PCP: hitting internal state budget reports PCPLimitReached", testPCPStateBudget)
     , ("SAT/CLIQUE: >20 vars skips exponential witness in polynomial time", testCliquePolyTimeGuard)
+    , ("Eval: assert accepts/rejects checks membership and fails on mismatch", testAssertAcceptsRejects)
+    , ("Eval/Dot: distinct draw filenames and no S_star/DEAD state collisions", testDrawAndStateNameCollisions)
     , ("Eval: trace path traversal is rejected and nested relative path succeeds", testTracePaths)
     , ("Eval: trace path through symlinked parent directory is rejected", testTraceSymlinkReject)
+    , ("Eval: trace path through dangling symlink is rejected", testTraceDanglingSymlinkReject)
     , ("Project: new/run/check/test separates logs and images cleanly", testProjectWorkflow)
     , ("Project: tuskell.toml parses single/double quotes and inline comments", testProjectTomlParsing)
-    , ("REPL: persistent multi-step state and error recovery", testReplSession)
+    , ("REPL: persistent multi-step state, redefinition, and error recovery", testReplSession)
     ]
 
 testCFGAlphaError :: IO TestResult
@@ -468,7 +475,14 @@ testReplSession = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDi
     , "assert empty(Temp)"
     ]
   (st4, ok4) <- evalReplSnippet st3b "test Even \"1010\""
-  let envLines = describeRTEnv (rsRT st4)
+  -- Redefining an existing machine in REPL succeeds without :reset
+  (st5, ok5) <- evalReplSnippet st4 $ unlines
+    [ "dfa Even : Bin"
+    , "  start state q0 0->q0 1->q1"
+    , "  accept state q1 0->q1 1->q0"
+    ]
+  (st6, ok6) <- evalReplSnippet st5 "assert accepts(Even, \"1\")"
+  let envLines = describeRTEnv (rsRT st6)
   return $ do
     assertBool "alphabet snippet succeeds" ok1
     assertBool "multi-line dfa snippet succeeds" ok2
@@ -476,4 +490,112 @@ testReplSession = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDi
     assertBool "failed assertion snippet returns False" (not ok3b)
     assertBool "failed assertion snippet does not commit Temp" (not (any ("Temp" `isInfixOf`) envLines))
     assertBool "subsequent valid snippet still sees Even" ok4
+    assertBool "redefining machine in REPL succeeds" ok5
+    assertBool "redefined machine takes effect in REPL" ok6
     assertBool "describeRTEnv lists Even" (any ("Even" `isInfixOf`) envLines)
+
+testNTMCrossBranchCycleTimeout :: IO TestResult
+testNTMCrossBranchCycleTimeout = return $ do
+  -- q0 branches to both q1 and q2; q1 -> q2 and q2 -> q1 form a cross-branch cycle.
+  let tm = TM (S.singleton 'a') 0 (S.singleton 3) S.empty
+             (M.fromList
+               [ ((0, 'a'), [TMTrans 'a' TMS 1, TMTrans 'a' TMS 2])
+               , ((1, 'a'), [TMTrans 'a' TMS 2])
+               , ((2, 'a'), [TMTrans 'a' TMS 1])
+               ])
+             (M.fromList [(0,"q0"),(1,"q1"),(2,"q2"),(3,"qacc")])
+      res = runTM 50 tm "a"
+  case tmrVerdict res of
+    TMTimeout _ -> Right ()
+    other       -> Left ("expected TMTimeout for cross-branch cycle, got " ++ show other)
+
+testAssertAcceptsRejects :: IO TestResult
+testAssertAcceptsRejects = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDir -> do
+  let outDir = baseDir </> "out"
+      passSrc = unlines
+        [ "alphabet Bin = 0 1"
+        , "dfa Even : Bin"
+        , "  start accept state q0 0->q0 1->q1"
+        , "  state q1 0->q1 1->q0"
+        , "cfg AnBn : Bin"
+        , "  S -> 0 S 1 | eps"
+        , "assert accepts(Even, \"1010\")"
+        , "assert rejects(Even, \"100\")"
+        , "assert accepts(AnBn, \"0011\")"
+        , "assert rejects(AnBn, \"001\")"
+        ]
+      failSrc = unlines
+        [ "alphabet Bin = 0 1"
+        , "dfa Even : Bin"
+        , "  start accept state q0 0->q0 1->q1"
+        , "  state q1 0->q1 1->q0"
+        , "assert accepts(Even, \"1\")"
+        ]
+  case (tokenize passSrc >>= parseProgram, tokenize failSrc >>= parseProgram) of
+    (Right passAst, Right failAst) -> do
+      let passDiags = checkProgram passAst
+          failDiags = checkProgram failAst
+      passRes <- evalProgram outDir passAst
+      failRes <- evalProgram outDir failAst
+      return $ do
+        assertBool "passSrc has no semantic errors" (not (hasErrors passDiags))
+        assertBool "failSrc has no semantic errors" (not (hasErrors failDiags))
+        assertBool "matching assert accepts/rejects must pass" (not (erFailed passRes))
+        assertBool "mismatched assert accepts must fail" (erFailed failRes)
+    _ -> return (Left "failed to parse assert accepts/rejects test sources")
+
+testDrawAndStateNameCollisions :: IO TestResult
+testDrawAndStateNameCollisions = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDir -> do
+  let outDir = baseDir </> "out"
+      src = unlines
+        [ "alphabet AB = a b"
+        , "dfa A : AB"
+        , "  start accept state DEAD a->DEAD"
+        , "dfa B : AB"
+        , "  start state q0 b->q1"
+        , "  accept state q1 a->q1 b->q1"
+        , "draw A & B"
+        , "draw A | B"
+        ]
+  case tokenize src >>= parseProgram of
+    Left err -> return (Left ("parse error: " ++ err))
+    Right ast -> do
+      _ <- evalProgram outDir ast
+      hasAnd <- doesFileExist (outDir </> "_A__and__B_.dot")
+      hasOr  <- doesFileExist (outDir </> "_A__or__B_.dot")
+      let dUserDead = DFA (S.fromList "ab") 0 (S.singleton 0) (M.singleton (0, 'a') 0) (M.singleton 0 "DEAD") Nothing
+          dComp     = dfaComplete dUserDead
+          nBase     = NFA (S.singleton 'a') 0 (S.singleton 0) (M.singleton (0, Just 'a') (S.singleton 0)) (M.singleton 0 "q0")
+          nStar2    = starNFA (starNFA nBase)
+          starNames = M.elems (nNames nStar2)
+      return $ do
+        assertBool "draw A & B writes distinct .dot file" hasAnd
+        assertBool "draw A | B writes distinct .dot file" hasOr
+        assertEq "dfaComplete preserves user DEAD and creates distinct sink name"
+          2 (S.size (S.fromList (M.elems (dNames dComp))))
+        assertEq "double starNFA creates distinct S_star state names"
+          (length starNames) (S.size (S.fromList starNames))
+
+testTraceDanglingSymlinkReject :: IO TestResult
+testTraceDanglingSymlinkReject = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDir -> do
+  let outDir    = baseDir </> "out"
+      outside   = baseDir </> "escaped_dangling.log"
+      dangling  = outDir </> "dangling.log"
+      src       = unlines
+        [ "alphabet A = a"
+        , "dfa D : A"
+        , "  start accept state q0 a->q0"
+        , "trace D \"a\" to \"dangling.log\""
+        ]
+  createDirectory outDir
+  linkRes <- try (createFileLink outside dangling) :: IO (Either IOException ())
+  case linkRes of
+    Left _ -> return (Right ())
+    Right () -> case tokenize src >>= parseProgram of
+      Left err -> return (Left ("parse error: " ++ err))
+      Right ast -> do
+        res <- evalProgram outDir ast
+        escapedExists <- doesFileExist outside
+        return $ do
+          assertBool "dangling symlink trace must fail" (erFailed res)
+          assertBool "dangling symlink target must not be created outside outDir" (not escapedExists)

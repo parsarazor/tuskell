@@ -20,7 +20,7 @@ data ReplState = ReplState
   }
 
 newReplState :: OutputPaths -> ReplState
-newReplState paths = ReplState emptySemEnv emptyRTEnv paths
+newReplState paths = ReplState emptyReplSemEnv emptyRTEnv paths
 
 evalReplSnippet :: ReplState -> String -> IO (ReplState, Bool)
 evalReplSnippet st src

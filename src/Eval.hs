@@ -21,13 +21,15 @@ import TM
 import Decide
 import Dot
 import Trace
+import Control.Exception (try)
 import Control.Monad (foldM)
 import Data.Char (isAlphaNum)
 import Data.Maybe (fromMaybe)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
-import System.Directory (createDirectoryIfMissing, doesPathExist, pathIsSymbolicLink)
+import System.Directory (createDirectoryIfMissing, pathIsSymbolicLink)
 import System.FilePath ((</>), dropExtension, isAbsolute, splitDirectories, takeDirectory)
+import System.IO.Error (isDoesNotExistError)
 
 data Value
   = VDFA   DFA
@@ -93,7 +95,17 @@ defaultPCPLimit :: Int
 defaultPCPLimit = 12
 
 sanitize :: String -> String
-sanitize = map (\c -> if isAlphaNum c || c == '_' || c == '-' then c else '_')
+sanitize = concatMap clean
+  where
+    clean '&' = "_and_"
+    clean '|' = "_or_"
+    clean '!' = "not_"
+    clean '*' = "_star"
+    clean '.' = "_dot_"
+    clean '>' = "_gt_"
+    clean c
+      | isAlphaNum c || c == '_' || c == '-' = [c]
+      | otherwise = "_"
 
 toDir :: MoveDir -> TMDir
 toDir MLeft  = TML
@@ -390,6 +402,12 @@ stepDecl _ env (DAssert ln akind) = case akind of
       then emitLine ("[ASSERT PASS] line " ++ show ln ++ ": infinite(" ++ exprLabel e ++ ") => INFINITE") env
       else emitFail ("[ASSERT FAIL] line " ++ show ln ++ ": infinite(" ++ exprLabel e ++ ") => FINITE") env
 
+  AAccepts e inp mLim ->
+    evalMembershipAssert ln True e inp mLim env
+
+  ARejects e inp mLim ->
+    evalMembershipAssert ln False e inp mLim env
+
 stepDecl paths env (DDraw _ expr mCustom) = do
   let v        = evalExpr env expr
       lbl      = exprLabel expr
@@ -599,11 +617,38 @@ anySymlinkPrefix :: FilePath -> [FilePath] -> IO Bool
 anySymlinkPrefix _    []     = return False
 anySymlinkPrefix base (p:ps) = do
   let cur = base </> p
-  exists <- doesPathExist cur
-  if not exists
-    then return False
-    else do
-      isLink <- pathIsSymbolicLink cur
-      if isLink
-        then return True
-        else anySymlinkPrefix cur ps
+  res <- try (pathIsSymbolicLink cur) :: IO (Either IOError Bool)
+  case res of
+    Left err
+      | isDoesNotExistError err -> return False
+      | otherwise               -> return True
+    Right True  -> return True
+    Right False -> anySymlinkPrefix cur ps
+
+evalMembershipAssert :: Line -> Bool -> Expr -> String -> Maybe Int -> RTEnv -> IO RTEnv
+evalMembershipAssert ln expectAccept expr inp mLim env = do
+  let v    = evalExpr env expr
+      lim  = fromMaybe defaultStepLimit mLim
+      lbl  = exprLabel expr
+      name = if expectAccept then "accepts" else "rejects"
+      hdr  = name ++ "(" ++ lbl ++ ", " ++ show inp ++ ")"
+      checkBool actual =
+        if actual == expectAccept
+          then emitLine ("[ASSERT PASS] line " ++ show ln ++ ": " ++ hdr ++ " => " ++ if actual then "ACCEPT" else "REJECT") env
+          else emitFail ("[ASSERT FAIL] line " ++ show ln ++ ": " ++ hdr ++ " => " ++ if actual then "ACCEPT" else "REJECT") env
+  case v of
+    VDFA d -> checkBool (dfaAccepts d inp)
+    VNFA n -> checkBool (nfaAccepts n inp)
+    VCFG g -> checkBool (case cykParse g inp of Just _ -> True; Nothing -> False)
+    VPDA p ->
+      let res = runPDA lim p inp
+      in if pdaTimedOut res
+           then emitFail ("[ASSERT FAIL] line " ++ show ln ++ ": " ++ hdr ++ " => TIMEOUT(" ++ show lim ++ ")") env
+           else checkBool (pdaAccepted res)
+    VTM tm ->
+      let res = runTM lim tm inp
+      in case tmrVerdict res of
+           TMAccept    -> checkBool True
+           TMReject    -> checkBool False
+           TMTimeout k -> emitFail ("[ASSERT FAIL] line " ++ show ln ++ ": " ++ hdr ++ " => TIMEOUT(" ++ show k ++ ")") env
+    _ -> emitFail ("[ASSERT FAIL] line " ++ show ln ++ ": cannot run '" ++ name ++ "' on " ++ describeVal v) env

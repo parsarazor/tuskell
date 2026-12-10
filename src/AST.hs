@@ -30,6 +30,8 @@ data AssertKind
   | ANonEmpty Expr
   | ASubset Expr Expr
   | AInfinite Expr
+  | AAccepts Expr String (Maybe Int)
+  | ARejects Expr String (Maybe Int)
   deriving (Eq, Show)
 
 data Decl

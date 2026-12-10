@@ -11,19 +11,25 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up GHC
+      - name: Set up GHC and Cabal
         uses: haskell-actions/setup@v2
         with:
           ghc-version: "9.6"
+          cabal-version: "3.10"
 
       - name: Install Graphviz
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends graphviz
 
-      - name: Build, test, and run examples
+      - name: Build, test, and run examples (Makefile)
         run: |
           make build
           make test
           make examples
+
+      - name: Build and test (Cabal)
+        run: |
+          cabal build all
+          cabal test all --test-show-details=direct
 
   docker-build:
     runs-on: ubuntu-latest

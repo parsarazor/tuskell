@@ -442,9 +442,27 @@ parseAssert ln (Token _ TInfinite : ts) = do
   (_, ts3) <- expectTok TRParen "')'" ts2
   ts4 <- expectLineEnd ts3
   Right (DAssert ln (AInfinite e), ts4)
+parseAssert ln (Token _ (TWord "accepts") : ts) = do
+  (_, ts1)        <- expectTok TLParen "'('" ts
+  (e, ts2)        <- parseExpr ts1
+  (_, ts3)        <- expectTok TComma "','" ts2
+  ((_, inp), ts4) <- expectString "input string" ts3
+  (_, ts5)        <- expectTok TRParen "')'" ts4
+  (mLim, ts6)     <- parseOptionalLimit ts5
+  ts7             <- expectLineEnd ts6
+  Right (DAssert ln (AAccepts e inp mLim), ts7)
+parseAssert ln (Token _ (TWord "rejects") : ts) = do
+  (_, ts1)        <- expectTok TLParen "'('" ts
+  (e, ts2)        <- parseExpr ts1
+  (_, ts3)        <- expectTok TComma "','" ts2
+  ((_, inp), ts4) <- expectString "input string" ts3
+  (_, ts5)        <- expectTok TRParen "')'" ts4
+  (mLim, ts6)     <- parseOptionalLimit ts5
+  ts7             <- expectLineEnd ts6
+  Right (DAssert ln (ARejects e inp mLim), ts7)
 parseAssert ln (Token _ k : _) =
   Left $ "Syntax error at line " ++ show ln
-      ++ ": expected equiv/empty/nonempty/subset/infinite after 'assert', got " ++ show k
+      ++ ": expected equiv/empty/nonempty/subset/infinite/accepts/rejects after 'assert', got " ++ show k
 parseAssert ln [] =
   Left $ "Syntax error at line " ++ show ln ++ ": unexpected end of input after 'assert'"
 
