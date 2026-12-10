@@ -3,7 +3,13 @@ BUILD   ?= build
 BIN     := $(BUILD)/tuskell
 TESTBIN := $(BUILD)/tuskell-test
 PREFIX  ?= /usr/local
-GHCFLAGS := --make -O2 -Wall -Werror -isrc -outputdir $(BUILD)/obj
+
+# Auto-detect dynamic-only GHC installations (e.g. Arch Linux without ghc-static)
+GHC_LIBDIR := $(shell $(GHC) --print-libdir 2>/dev/null)
+GHC_DYNAMIC ?= $(shell if [ -n "$(GHC_LIBDIR)" ] && [ -z "$$(find "$(GHC_LIBDIR)" -name Prelude.hi -print -quit 2>/dev/null)" ] && [ -n "$$(find "$(GHC_LIBDIR)" -name Prelude.dyn_hi -print -quit 2>/dev/null)" ]; then echo -dynamic; fi)
+
+GHCFLAGS := --make $(GHC_DYNAMIC) -O2 -Wall -Wno-unused-imports -Werror -isrc -outputdir $(BUILD)/obj
+TESTFLAGS := --make $(GHC_DYNAMIC) -Wall -Wno-unused-imports -Werror -isrc -outputdir $(BUILD)/test-obj
 
 .PHONY: all build test examples install clean
 
@@ -17,7 +23,7 @@ $(BIN): src/*.hs app/Main.hs
 
 test: $(BIN)
 	@mkdir -p $(BUILD)/test-obj
-	$(GHC) --make -Wall -Werror -isrc -outputdir $(BUILD)/test-obj test/TestMain.hs -o $(TESTBIN)
+	$(GHC) $(TESTFLAGS) test/TestMain.hs -o $(TESTBIN)
 	$(TESTBIN)
 
 examples: $(BIN)
