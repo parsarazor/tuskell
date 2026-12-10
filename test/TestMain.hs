@@ -424,13 +424,24 @@ testProjectTomlParsing = bracket createUniqueTempDir removeDirectoryRecursive $ 
         ]
   writeFile (baseDir </> "tuskell.toml") toml
   res <- loadProjectConfig baseDir
-  return $ case res of
-    Left err  -> Left ("unexpected config error: " ++ err)
-    Right cfg -> do
-      assertEq "pcName" "my_proj" (pcName cfg)
-      assertEq "pcEntry" "src/custom.tsk" (pcEntry cfg)
-      assertEq "pcLogsDir" "out/my_logs" (pcLogsDir cfg)
-      assertEq "pcImagesDir" "out/my_imgs" (pcImagesDir cfg)
+  writeFile (baseDir </> "tuskell.toml") "entry = \"src\\q.tsk\"\n"
+  badEsc <- loadProjectConfig baseDir
+  writeFile (baseDir </> "tuskell.toml") "entry = src/lesson#2.tsk # trailing comment\n"
+  hashPath <- loadProjectConfig baseDir
+  return $ do
+    case res of
+      Left err  -> Left ("unexpected config error: " ++ err)
+      Right cfg -> do
+        assertEq "pcName" "my_proj" (pcName cfg)
+        assertEq "pcEntry" "src/custom.tsk" (pcEntry cfg)
+        assertEq "pcLogsDir" "out/my_logs" (pcLogsDir cfg)
+        assertEq "pcImagesDir" "out/my_imgs" (pcImagesDir cfg)
+    case badEsc of
+      Left _  -> Right ()
+      Right _ -> Left "unsupported escape in tuskell.toml must fail"
+    case hashPath of
+      Left err  -> Left ("unexpected hash path error: " ++ err)
+      Right cfg -> assertEq "unquoted hash path" "src/lesson#2.tsk" (pcEntry cfg)
 
 testReplSession :: IO TestResult
 testReplSession = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDir -> do

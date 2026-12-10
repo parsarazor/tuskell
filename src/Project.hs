@@ -269,24 +269,27 @@ parseTomlValue :: String -> Either String String
 parseTomlValue ('"' : rest) = goDouble rest ""
   where
     goDouble [] _ = Left "unterminated double-quoted string"
-    goDouble ('\\' : c : cs) acc =
-      let ch = case c of
-                 'n'  -> '\n'
-                 't'  -> '\t'
-                 'r'  -> '\r'
-                 '"'  -> '"'
-                 '\\' -> '\\'
-                 _    -> c
-      in goDouble cs (ch : acc)
+    goDouble ('\\' : []) _ = Left "unterminated escape sequence in string"
+    goDouble ('\\' : c : cs) acc = case c of
+      'b'  -> goDouble cs ('\b' : acc)
+      'f'  -> goDouble cs ('\f' : acc)
+      'n'  -> goDouble cs ('\n' : acc)
+      'r'  -> goDouble cs ('\r' : acc)
+      't'  -> goDouble cs ('\t' : acc)
+      '"'  -> goDouble cs ('"'  : acc)
+      '\\' -> goDouble cs ('\\' : acc)
+      _    -> Left ("unsupported escape sequence '\\" ++ [c] ++ "' in string")
     goDouble ('"' : cs) acc = checkTrailing (trim cs) (reverse acc)
     goDouble (c : cs) acc   = goDouble cs (c : acc)
 parseTomlValue ('\'' : rest) = case break (== '\'') rest of
-  (_, [])        -> Left "unterminated single-quoted string"
+  (_, [])          -> Left "unterminated single-quoted string"
   (val, '\'' : cs) -> checkTrailing (trim cs) val
-  _              -> Left "unterminated single-quoted string"
-parseTomlValue s =
-  let bare = trim (takeWhile (/= '#') s)
-  in Right bare
+  _                -> Left "unterminated single-quoted string"
+parseTomlValue s = Right (trim (stripBareComment s))
+  where
+    stripBareComment [] = []
+    stripBareComment (c : '#' : _) | isSpace c = []
+    stripBareComment (c : cs) = c : stripBareComment cs
 
 checkTrailing :: String -> String -> Either String String
 checkTrailing "" val = Right val
