@@ -45,9 +45,12 @@ import qualified Data.Set as S
 freshStateName :: String -> M.Map Int String -> String
 freshStateName base existing =
   let used = S.fromList (M.elems existing)
+      go k =
+        let cand = base ++ "_" ++ show k
+        in if S.notMember cand used then cand else go (k + 1)
   in if S.notMember base used
        then base
-       else head [ base ++ "_" ++ show k | k <- [(1 :: Int)..], S.notMember (base ++ "_" ++ show k) used ]
+       else go (1 :: Int)
 
 data DFA = DFA
   { dAlpha  :: S.Set Char
