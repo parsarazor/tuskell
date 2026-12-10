@@ -47,8 +47,11 @@ parseReplOpts _ (arg : _) = Left ("Unknown option for repl: " ++ arg ++ "\n\n" +
 parseFileOpts :: Maybe FilePath -> FilePath -> Bool -> Bool -> Bool -> [String] -> Either String Command
 parseFileOpts mFile outDir dumpTok dumpAst chkOnly [] =
   case mFile of
-    Just f  -> Right (CmdFile f outDir dumpTok dumpAst chkOnly)
-    Nothing -> Right (CmdRepl outDir)
+    Just f -> Right (CmdFile f outDir dumpTok dumpAst chkOnly)
+    Nothing
+      | dumpTok || dumpAst || chkOnly ->
+          Left ("Missing input file for single-file option\n\n" ++ usageText)
+      | otherwise -> Right (CmdRepl outDir)
 parseFileOpts mFile _ dumpTok dumpAst chkOnly ("--out" : dir : rest) =
   parseFileOpts mFile dir dumpTok dumpAst chkOnly rest
 parseFileOpts _ _ _ _ _ ["--out"] =
