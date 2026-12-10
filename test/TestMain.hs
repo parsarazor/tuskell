@@ -505,9 +505,25 @@ testNTMCrossBranchCycleTimeout = return $ do
                ])
              (M.fromList [(0,"q0"),(1,"q1"),(2,"q2"),(3,"qacc")])
       res = runTM 50 tm "a"
+      -- Halting diamond (writes 'h', merges at qh) explored before a separate cycle (writes 'c').
+      -- Timeout trace must attribute the timeout to the cycling branch ('c'), not the halting diamond ('h').
+      tm2 = TM (S.singleton 'a') 0 (S.singleton 7) (S.singleton 6)
+              (M.fromList
+                [ ((0, 'a'), [TMTrans 'h' TMS 1, TMTrans 'h' TMS 2, TMTrans 'c' TMS 3, TMTrans 'c' TMS 4])
+                , ((1, 'h'), [TMTrans 'h' TMS 5])
+                , ((2, 'h'), [TMTrans 'h' TMS 5])
+                , ((5, 'h'), [TMTrans 'h' TMS 6])
+                , ((3, 'c'), [TMTrans 'c' TMS 4])
+                , ((4, 'c'), [TMTrans 'c' TMS 3])
+                ])
+              (M.fromList [(0,"q0"),(1,"h1"),(2,"h2"),(3,"c1"),(4,"c2"),(5,"hm"),(6,"qrej"),(7,"qacc")])
+      res2 = runTM 50 tm2 "a"
   case tmrVerdict res of
     TMTimeout _ -> Right ()
     other       -> Left ("expected TMTimeout for cross-branch cycle, got " ++ show other)
+  case tmrVerdict res2 of
+    TMTimeout _ -> assertEq "timeout tape must come from cycling branch" "c" (tmrFinalTape res2)
+    other       -> Left ("expected TMTimeout for halting-diamond + cycle, got " ++ show other)
 
 testAssertAcceptsRejects :: IO TestResult
 testAssertAcceptsRejects = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDir -> do
