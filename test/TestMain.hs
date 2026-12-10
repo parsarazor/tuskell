@@ -67,6 +67,10 @@ main = do
     , ("PDA: stack deeper than 64 symbols does not falsely reject", testPdaDeepStack)
     , ("TM: deterministic left move at cell 0 stays at 0 (Sipser)", testTMLeftBoundary)
     , ("TM: nondeterministic looping branch times out instead of rejecting", testNTMLoopTimeout)
+    , ("TM: nondeterministic converging halting branches reject (no false timeout)", testNTMConvergingReject)
+    , ("TM: nondeterministic profile counts merged branches accurately", testNTMProfileMergedBranch)
+    , ("TM: nondeterministic profile reports timeout if any branch does not halt", testNTMProfileIncompleteTimeout)
+    , ("TM: nondeterministic timeout preserves tape and trace", testNTMTimeoutPreservesTrace)
     , ("TM: nondeterministic profile reports worst-case branch depth", testNTMProfileWorstCase)
     , ("PCP: limit 0 does not return a 1-tile match", testPCPLimitZero)
     , ("PCP: hitting internal state budget reports PCPLimitReached", testPCPStateBudget)
@@ -213,6 +217,64 @@ testNTMLoopTimeout = return $ do
   case tmrVerdict res of
     TMTimeout _ -> Right ()
     other       -> Left ("expected TMTimeout for looping NTM, got " ++ show other)
+
+testNTMConvergingReject :: IO TestResult
+testNTMConvergingReject = return $ do
+  -- Two branches converge on q3 and then both reject: no cycle, must return TMReject.
+  let tm = TM (S.singleton 'a') 0 (S.singleton 4) (S.singleton 5)
+             (M.fromList
+               [ ((0, 'a'), [TMTrans 'a' TMS 1, TMTrans 'a' TMS 2])
+               , ((1, 'a'), [TMTrans 'a' TMS 3])
+               , ((2, 'a'), [TMTrans 'a' TMS 3])
+               , ((3, 'a'), [TMTrans 'a' TMS 5])
+               ])
+             (M.fromList [(0,"q0"),(1,"q1"),(2,"q2"),(3,"q3"),(4,"qacc"),(5,"qrej")])
+      res = runTM 50 tm "a"
+  assertEq "converging halting branches must reject" TMReject (tmrVerdict res)
+
+testNTMProfileMergedBranch :: IO TestResult
+testNTMProfileMergedBranch = return $ do
+  -- Branch A reaches q3 in 1 step; Branch B reaches q3 in 3 steps; q3 takes 2 more steps to accept.
+  -- Worst-case depth is 5 (not 3).
+  let tm = TM (S.singleton 'a') 0 (S.singleton 5) (S.singleton 6)
+             (M.fromList
+               [ ((0, 'a'), [TMTrans 'a' TMS 3, TMTrans 'a' TMS 1])
+               , ((1, 'a'), [TMTrans 'a' TMS 2])
+               , ((2, 'a'), [TMTrans 'a' TMS 3])
+               , ((3, 'a'), [TMTrans 'a' TMS 4])
+               , ((4, 'a'), [TMTrans 'a' TMS 5])
+               ])
+             (M.fromList [(0,"q0"),(1,"q1"),(2,"q2"),(3,"q3"),(4,"q4"),(5,"qacc"),(6,"qrej")])
+      res = runTMProfile 50 tm "a"
+  assertEq "merged-branch profile verdict" TMAccept (tmrVerdict res)
+  assertEq "merged-branch worst-case depth" 5 (tmrSteps res)
+
+testNTMProfileIncompleteTimeout :: IO TestResult
+testNTMProfileIncompleteTimeout = return $ do
+  -- Branch 1 accepts in 1 step; Branch 2 loops forever. Profile must report TMTimeout.
+  let tm = TM (S.singleton 'a') 0 (S.singleton 1) (S.singleton 2)
+             (M.fromList
+               [ ((0, 'a'), [TMTrans 'a' TMS 1, TMTrans 'a' TMS 0])
+               ])
+             (M.fromList [(0,"q0"),(1,"qacc"),(2,"qrej")])
+      res = runTMProfile 50 tm "a"
+  case tmrVerdict res of
+    TMTimeout _ -> Right ()
+    other       -> Left ("expected TMTimeout for non-halting NTM profile, got " ++ show other)
+
+testNTMTimeoutPreservesTrace :: IO TestResult
+testNTMTimeoutPreservesTrace = return $ do
+  -- Branch 1 rejects immediately; Branch 2 writes 'b' and moves right forever past stepLimit=3.
+  let tm = TM (S.singleton 'a') 0 (S.singleton 2) (S.singleton 1)
+             (M.fromList
+               [ ((0, 'a'), [TMTrans 'a' TMS 1, TMTrans 'b' TMR 3])
+               , ((3, '_'), [TMTrans 'b' TMR 3])
+               ])
+             (M.fromList [(0,"q0"),(1,"qrej"),(2,"qacc"),(3,"qloop")])
+      res = runTM 3 tm "a"
+  assertEq "verdict is TMTimeout 3" (TMTimeout 3) (tmrVerdict res)
+  assertBool "timed-out trace must be non-empty" (not (null (tmrTrace res)))
+  assertBool "timed-out tape must be preserved" ("b" `isInfixOf` tmrFinalTape res)
 
 testNTMProfileWorstCase :: IO TestResult
 testNTMProfileWorstCase = return $ do

@@ -141,60 +141,68 @@ runNondetTM :: Bool -> Int -> TM -> String -> TMRunResult
 runNondetTM worstCase stepLimit tm inp =
   let initTape = M.fromList (zip [0..] inp)
       initCfg  = (tmStart tm, 0, initTape)
-  in bfs (Seq.singleton (initCfg, 0, S.singleton 0, [])) (S.singleton initCfg) 0 0 1 False Nothing Nothing
+      initAnc  = S.singleton initCfg
+  in bfs (Seq.singleton (initCfg, 0, S.singleton 0, [], initAnc)) (S.singleton initCfg) 0 0 1 Nothing Nothing Nothing
   where
     maxConfigs = max 50000 (stepLimit * 100)
 
-    bfs queue vis explored maxDepth maxCells sawTimeout mAcc mLast = case Seq.viewl queue of
+    mkTimeoutRes depth cells tape path =
+      TMRunResult (TMTimeout stepLimit) depth (S.size cells) (extractCleanTape tape)
+        (reverse path) (nodesOf path) (edgesOf path)
+
+    bfs queue vis explored maxDepth maxCells mTimeout mAcc mLast = case Seq.viewl queue of
       Seq.EmptyL ->
-        case mAcc of
-          Just accRes ->
+        case (worstCase, mTimeout, mAcc) of
+          (True, Just tRes, _) ->
+            tRes { tmrSteps = max maxDepth (tmrSteps tRes)
+                 , tmrCellsUsed = max maxCells (tmrCellsUsed tRes)
+                 }
+          (_, _, Just accRes) ->
             if worstCase
               then accRes { tmrSteps = max maxDepth (tmrSteps accRes)
                           , tmrCellsUsed = max maxCells (tmrCellsUsed accRes)
                           }
               else accRes
-          Nothing ->
-            if sawTimeout
-              then TMRunResult (TMTimeout stepLimit) maxDepth maxCells "" [] (S.singleton (tmStart tm)) S.empty
-              else case mLast of
-                Just lastRes ->
-                  if worstCase
-                    then lastRes { tmrSteps = max maxDepth (tmrSteps lastRes)
-                                 , tmrCellsUsed = max maxCells (tmrCellsUsed lastRes)
-                                 }
-                    else lastRes
-                Nothing ->
-                  TMRunResult TMReject maxDepth maxCells "" [] (S.singleton (tmStart tm)) S.empty
-      ((q, hd, tape), depth, cells, path) Seq.:< rest
+          (_, Just tRes, Nothing) ->
+            tRes { tmrSteps = max maxDepth (tmrSteps tRes)
+                 , tmrCellsUsed = max maxCells (tmrCellsUsed tRes)
+                 }
+          (_, Nothing, Nothing) ->
+            case mLast of
+              Just lastRes ->
+                if worstCase
+                  then lastRes { tmrSteps = max maxDepth (tmrSteps lastRes)
+                               , tmrCellsUsed = max maxCells (tmrCellsUsed lastRes)
+                               }
+                  else lastRes
+              Nothing ->
+                TMRunResult TMReject maxDepth maxCells "" [] (S.singleton (tmStart tm)) S.empty
+      ((q, hd, tape), depth, cells, path, anc) Seq.:< rest
         | explored >= maxConfigs ->
-            case mAcc of
-              Just accRes | worstCase ->
-                accRes { tmrSteps = max stepLimit (max maxDepth (tmrSteps accRes))
-                       , tmrCellsUsed = max maxCells (tmrCellsUsed accRes)
-                       }
-              _ ->
-                TMRunResult (TMTimeout stepLimit) (max maxDepth depth) (max maxCells (S.size cells))
-                  (extractCleanTape tape) (reverse path) (nodesOf path) (edgesOf path)
+            let tRes = maybe (mkTimeoutRes depth cells tape path) id mTimeout
+            in tRes { tmrSteps = max maxDepth (tmrSteps tRes)
+                    , tmrCellsUsed = max maxCells (tmrCellsUsed tRes)
+                    }
         | S.member q (tmAccept tm) ->
             let accRes = TMRunResult TMAccept depth (S.size cells) (extractCleanTape tape)
                            (reverse path) (nodesOf path) (edgesOf path)
                 maxD'  = max maxDepth depth
                 maxC'  = max maxCells (S.size cells)
             in if worstCase
-                 then bfs rest vis (explored + 1) maxD' maxC' sawTimeout (Just (maybe accRes id mAcc)) mLast
+                 then bfs rest vis (explored + 1) maxD' maxC' mTimeout (Just (maybe accRes id mAcc)) mLast
                  else accRes
         | S.member q (tmReject tm) ->
             let curRes = TMRunResult TMReject depth (S.size cells) (extractCleanTape tape)
                            (reverse path) (nodesOf path) (edgesOf path)
-            in bfs rest vis (explored + 1) (max maxDepth depth) (max maxCells (S.size cells)) sawTimeout mAcc (Just curRes)
+            in bfs rest vis (explored + 1) (max maxDepth depth) (max maxCells (S.size cells)) mTimeout mAcc (Just curRes)
         | depth >= stepLimit ->
-            bfs rest vis (explored + 1) (max maxDepth depth) (max maxCells (S.size cells)) True mAcc mLast
+            let tRes = Just (maybe (mkTimeoutRes depth cells tape path) id mTimeout)
+            in bfs rest vis (explored + 1) (max maxDepth depth) (max maxCells (S.size cells)) tRes mAcc mLast
         | otherwise ->
             let ch  = M.findWithDefault blankChar hd tape
                 trs = M.findWithDefault [] (q, ch) (tmTrans tm)
                 allNext =
-                  [ (nxtCfg, depth + 1, S.insert hd' cells, step : path)
+                  [ (nxtCfg, depth + 1, S.insert hd' cells, step : path, S.insert nxtCfg anc)
                   | tr <- trs
                   , let tape'  = M.insert hd (tmtWrite tr) tape
                   , let hd'    = moveHead hd (tmtDir tr)
@@ -202,16 +210,22 @@ runNondetTM worstCase stepLimit tm inp =
                   , let nxtCfg = (nxt, hd', tape')
                   , let step   = TMStep (depth + 1) q nxt ch (tmtWrite tr) (tmtDir tr) hd' (renderTape tape' hd')
                   ]
-                sawCycle = any (\(c, _, _, _) -> S.member c vis) allNext
-                moves    = filter (\(c, _, _, _) -> S.notMember c vis) allNext
-                vis'     = foldl' (\s (c, _, _, _) -> S.insert c s) vis moves
+                sawCycle = any (\(c, _, _, _, _) -> S.member c anc) allNext
+                moves    = filter (\(c, _, _, _, _) ->
+                                    S.notMember c anc && (worstCase || S.notMember c vis)) allNext
+                vis'     = if worstCase
+                             then vis
+                             else foldl' (\s (c, _, _, _, _) -> S.insert c s) vis moves
+                mTimeout' = if sawCycle
+                              then Just (maybe (mkTimeoutRes depth cells tape path) id mTimeout)
+                              else mTimeout
                 fallback = if null trs
                              then Just (TMRunResult TMReject depth (S.size cells) (extractCleanTape tape)
                                           (reverse path) (nodesOf path) (edgesOf path))
                              else mLast
             in bfs (rest Seq.>< Seq.fromList moves) vis' (explored + 1)
                  (max maxDepth depth) (max maxCells (S.size cells))
-                 (sawTimeout || sawCycle) mAcc fallback
+                 mTimeout' mAcc fallback
 
     nodesOf path = S.fromList (tmStart tm : concat [ [tmsState s, tmsNext s] | s <- path ])
     edgesOf path = S.fromList [ (tmsState s, tmsNext s) | s <- path ]
