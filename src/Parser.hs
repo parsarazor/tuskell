@@ -201,7 +201,8 @@ parsePDATrans ts = do
   (popSym, ts3) <- case ts2 of
     (Token _ TEps        : rest) -> Right (Nothing, rest)
     (Token _ (TChar c)   : rest) -> Right (Just [c], rest)
-    (Token _ (TWord w)   : rest) -> Right (Just w, rest)
+    (Token _ (TWord [c]) : rest) -> Right (Just [c], rest)
+    (Token l (TWord w)   : _)    -> Left $ "Syntax error at line " ++ show l ++ ": PDA pop symbol must be a single character or 'eps', got '" ++ w ++ "' (push strings are split into single-character stack symbols)"
     (Token l k : _) -> Left $ "Syntax error at line " ++ show l ++ ": expected PDA pop symbol or 'eps', got " ++ show k
     []              -> Left "Syntax error: unexpected end of input in PDA transition"
   (_, ts4)      <- expectTok TSlash "'/'" ts3

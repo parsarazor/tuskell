@@ -73,6 +73,7 @@ main = do
     , ("Regex: empty-set symbol '∅' parses and round-trips", testRegexEmptySet)
     , ("CFG/PDA: to_pda isolates terminals, nonterminals, and '$' sentinel", testCfgToPdaNoCollision)
     , ("PDA: stack deeper than 64 symbols does not falsely reject", testPdaDeepStack)
+    , ("Parser: PDA rejects multi-character pop symbol", testPdaMultiCharPopError)
     , ("TM: deterministic left move at cell 0 stays at 0 (Sipser)", testTMLeftBoundary)
     , ("TM: deterministic trace records all steps beyond 400", testTMDetTraceFullLog)
     , ("TM: nondeterministic looping branch times out instead of rejecting", testNTMLoopTimeout)
@@ -208,6 +209,18 @@ testPdaDeepStack = return $ do
       p     = cfgToPDA g
       res   = runPDA 5000 p (replicate 70 'a')
   assertBool "70-symbol RHS must be accepted by to_pda" (pdaAccepted res && not (pdaTimedOut res))
+
+testPdaMultiCharPopError :: IO TestResult
+testPdaMultiCharPopError = return $ case checkSource src of
+  Left err -> assertBool "error mentions single character" ("single character" `isInfixOf` err)
+  Right _  -> Left "multi-character PDA pop symbol 'Z0' must be rejected by parser"
+  where
+    src = unlines
+      [ "alphabet A = a"
+      , "pda P : A"
+      , "  start state q0 eps,eps/Z0->q1"
+      , "  accept state q1 a,Z0/eps->q1"
+      ]
 
 testTMLeftBoundary :: IO TestResult
 testTMLeftBoundary = return $ do
