@@ -10,18 +10,20 @@ Zero external Hackage dependencies — only `ghc` is required (plus Graphviz `do
 
 ```mermaid
 flowchart LR
-  SRC[".tsk Source / REPL / Project<br/>(Main, Repl, Project)"] --> LEX["1. Lexical Analysis<br/>(Lexer.hs)"]
-  LEX --> PARSE["2. Syntax Analysis<br/>(Parser.hs)"]
-  PARSE --> SEM["3. Semantic, Type &<br/>Undecidability Analysis<br/>(Semantic.hs)"]
-  SEM --> LOWER["4. Model Lowering &<br/>Optimization<br/>(Eval, Automata, Regex, CFG)"]
-  LOWER --> EXEC["5. Simulation, Deciders<br/>& NP Reductions<br/>(Eval, PDA, TM, Decide)"]
+  SRC[".tsk file / REPL / Project<br/>(Main, Repl, Project)"] --> LEX["Lexer<br/>(Lexer.hs)"]
+  LEX --> PARSE["Parser<br/>(Parser.hs)"]
+  PARSE --> SEM["Semantic & Undecidability<br/>Checker (Semantic.hs)"]
+  SEM --> EVAL["Evaluator<br/>(Eval.hs)"]
 
   AST["Shared AST<br/>(AST.hs)"] -.-> PARSE
   AST -.-> SEM
-  AST -.-> LOWER
+  AST -.-> EVAL
 
-  EXEC --> DOT[("DOT / PNG Codegen<br/>(Dot.hs)")]
-  EXEC --> LOG[("Trace & Profile Logs<br/>(Trace.hs)")]
+  EVAL --> REG["Regular Engines<br/>(Automata, Regex)"]
+  EVAL --> CFL["Context-Free Engines<br/>(CFG, PDA)"]
+  EVAL --> TMC["TM, Decidability & NP<br/>(TM, Decide)"]
+
+  EVAL --> OUT[("Logs & Diagrams<br/>.log, .dot, .png<br/>(Trace, Dot)")]
 ```
 
 ---
