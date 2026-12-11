@@ -720,7 +720,16 @@ testImportsAndCycles = bracket createUniqueTempDir removeDirectoryRecursive $ \b
 
   let st0 = newReplState (flatOutputPaths outDir)
   (st1, okB) <- evalReplSnippet st0 ("import " ++ show bF)
-  (_, okC)   <- evalReplSnippet st1 ("import " ++ show cF)
+  (st2, okC) <- evalReplSnippet st1 ("import " ++ show cF)
+  -- Modify common.tsk on disk and re-import to ensure REPL picks up updated definitions
+  writeFile commonF $ unlines
+    [ "alphabet Bin = 0 1"
+    , "dfa Base : Bin"
+    , "  start state q0 0->q0 1->q1"
+    , "  accept state q1 0->q1 1->q0"
+    ]
+  (st3, okReload) <- evalReplSnippet st2 ("import " ++ show commonF)
+  (_, okUpdated)  <- evalReplSnippet st3 "assert accepts(Base, \"1\")"
   let identParseOk = case tokenize "alphabet A = a\ndfa import : A\n  start accept state import a->import\n" >>= parseProgram of
         Right _ -> True
         Left _  -> False
@@ -730,6 +739,8 @@ testImportsAndCycles = bracket createUniqueTempDir removeDirectoryRecursive $ \b
     assertBool "imported file's draw statement must be skipped" (not sideEffectDraw)
     assertBool "REPL first import with shared dependency succeeds" okB
     assertBool "REPL second import sharing dependency deduplicates alphabet" okC
+    assertBool "REPL reload after editing imported file succeeds" okReload
+    assertBool "REPL uses updated definition after re-import" okUpdated
     assertBool "'import' remains valid as an identifier outside statement position" identParseOk
     case cycRes of
       Left err -> assertBool "cycle error mentions cycle" ("cycle" `isInfixOf` err)

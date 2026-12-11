@@ -8,22 +8,20 @@ module Repl
 import Eval
 import Lexer
 import Parser
-import Project (resolveImportsFromDirWithSeen, resolveImportsWithSeen)
+import Project (resolveImports, resolveImportsFromDir)
 import Semantic
 import Control.Exception (IOException, evaluate, try)
 import Data.Char (isSpace)
-import qualified Data.Set as S
 import System.IO (hFlush, hPutStrLn, isEOF, stderr, stdout)
 
 data ReplState = ReplState
   { rsSem      :: SemEnv
   , rsRT       :: RTEnv
   , rsOutPaths :: OutputPaths
-  , rsLoaded   :: S.Set FilePath
   }
 
 newReplState :: OutputPaths -> ReplState
-newReplState paths = ReplState emptyReplSemEnv emptyRTEnv paths S.empty
+newReplState paths = ReplState emptyReplSemEnv emptyRTEnv paths
 
 evalReplSnippet :: ReplState -> String -> IO (ReplState, Bool)
 evalReplSnippet st src = evalReplSnippetWith Nothing st src
@@ -41,13 +39,13 @@ evalReplSnippetWith mSrcPath st src
           return (st, False)
         Right rawDecls -> do
           impRes <- case mSrcPath of
-            Just p  -> resolveImportsWithSeen p (rsLoaded st) rawDecls
-            Nothing -> resolveImportsFromDirWithSeen "." (rsLoaded st) rawDecls
+            Just p  -> resolveImports p rawDecls
+            Nothing -> resolveImportsFromDir "." rawDecls
           case impRes of
             Left err -> do
               hPutStrLn stderr err
               return (st, False)
-            Right (decls, loaded') -> do
+            Right decls -> do
               let (sem', diags) = checkProgramFrom (rsSem st) decls
               mapM_ (putStrLn . formatDiagnostic) diags
               if hasErrors diags
@@ -61,7 +59,7 @@ evalReplSnippetWith mSrcPath st src
                     Right rt' ->
                       if rtEnvFailed rt'
                         then return (st, False)
-                        else return (st { rsSem = sem', rsRT = rt', rsLoaded = loaded' }, True)
+                        else return (st { rsSem = sem', rsRT = rt' }, True)
 
 runRepl :: OutputPaths -> IO ()
 runRepl outPaths = do
