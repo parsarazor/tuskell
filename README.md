@@ -6,6 +6,28 @@ Zero external Hackage dependencies — only `ghc` is required (plus Graphviz `do
 
 ---
 
+## Compiler Architecture
+
+```mermaid
+flowchart LR
+  SRC[".tsk file / REPL / Project<br/>(Main, Repl, Project)"] --> LEX["Lexer<br/>(Lexer.hs)"]
+  LEX --> PARSE["Parser<br/>(Parser.hs)"]
+  PARSE --> SEM["Semantic & Undecidability<br/>Checker (Semantic.hs)"]
+  SEM --> EVAL["Evaluator<br/>(Eval.hs)"]
+
+  AST["Shared AST<br/>(AST.hs)"] -.-> PARSE
+  AST -.-> SEM
+  AST -.-> EVAL
+
+  EVAL --> REG["Regular Engines<br/>(Automata, Regex)"]
+  EVAL --> CFL["Context-Free Engines<br/>(CFG, PDA)"]
+  EVAL --> TMC["TM, Decidability & NP<br/>(TM, Decide)"]
+
+  EVAL --> OUT[("Logs & Diagrams<br/>.log, .dot, .png<br/>(Trace, Dot)")]
+```
+
+---
+
 ## 1. Install & Build
 
 > **Already have GHC installed?** Skip the OS package-install line below and just run `make build` (or `cabal run tuskell` if you have Cabal).
