@@ -289,13 +289,13 @@ compileAndRunFile srcPath outPaths dumpTokens dumpAST checkOnly = do
           case parseProgram tokens of
             Left err -> hPutStrLn stderr err >> return False
             Right rawAst -> do
+              when dumpAST $ do
+                putStrLn "--- AST ---"
+                mapM_ print rawAst
               impRes <- resolveImports srcPath rawAst
               case impRes of
                 Left err -> hPutStrLn stderr err >> return False
                 Right ast -> do
-                  when dumpAST $ do
-                    putStrLn "--- AST ---"
-                    mapM_ print ast
                   let diags = checkProgram ast
                   mapM_ (putStrLn . formatDiagnostic) diags
                   if hasErrors diags
