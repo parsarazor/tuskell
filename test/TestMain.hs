@@ -721,12 +721,16 @@ testImportsAndCycles = bracket createUniqueTempDir removeDirectoryRecursive $ \b
   let st0 = newReplState (flatOutputPaths outDir)
   (st1, okB) <- evalReplSnippet st0 ("import " ++ show bF)
   (_, okC)   <- evalReplSnippet st1 ("import " ++ show cF)
+  let identParseOk = case tokenize "alphabet A = a\ndfa import : A\n  start accept state import a->import\n" >>= parseProgram of
+        Right _ -> True
+        Left _  -> False
 
   return $ do
     assertBool "diamond import must succeed" diamondOk
     assertBool "imported file's draw statement must be skipped" (not sideEffectDraw)
     assertBool "REPL first import with shared dependency succeeds" okB
     assertBool "REPL second import sharing dependency deduplicates alphabet" okC
+    assertBool "'import' remains valid as an identifier outside statement position" identParseOk
     case cycRes of
       Left err -> assertBool "cycle error mentions cycle" ("cycle" `isInfixOf` err)
       Right _  -> Left "import cycle must be rejected"

@@ -7,8 +7,7 @@ module Lexer
 import Data.Char (isAlphaNum, isDigit)
 
 data Tok
-  = TImport
-  | TAlphabet
+  = TAlphabet
   | TDFA
   | TNFA
   | TMealy
@@ -77,7 +76,6 @@ isWordChar c = isAlphaNum c || c == '_' || c == '$'
 
 keywordOrWord :: String -> Tok
 keywordOrWord s = case s of
-  "import"      -> TImport
   "alphabet"    -> TAlphabet
   "dfa"         -> TDFA
   "nfa"         -> TNFA

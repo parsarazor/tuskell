@@ -65,7 +65,7 @@ parseProgram toks = go (skipNewlines toks) []
       go (skipNewlines rest) (decl : acc)
 
 parseDecl :: [Token] -> ParseResult Decl
-parseDecl (Token l TImport   : ts) = parseImport l ts
+parseDecl (Token l (TWord "import") : ts) = parseImport l ts
 parseDecl (Token l TAlphabet : ts) = parseAlphabet l ts
 parseDecl (Token l TDFA      : ts) = parseMachine l KDFA ts
 parseDecl (Token l TNFA      : ts) = parseMachine l KNFA ts
