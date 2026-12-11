@@ -35,7 +35,8 @@ data AssertKind
   deriving (Eq, Show)
 
 data Decl
-  = DAlphabet Line (Maybe String) [Char]
+  = DImport   Line FilePath
+  | DAlphabet Line (Maybe String) [Char]
   | DMachine  Line AutoKind String (Maybe String) (Maybe String) [StateDecl]
   | DCFG      Line String (Maybe String) [CFGRuleDecl]
   | DPCP      Line String [(String, String)]

@@ -94,6 +94,7 @@ main = do
     , ("Eval: trace path through dangling symlink is rejected", testTraceDanglingSymlinkReject)
     , ("Project: new/run/check/test separates logs and images cleanly", testProjectWorkflow)
     , ("Project: tuskell.toml parses single/double quotes and inline comments", testProjectTomlParsing)
+    , ("Project: import resolves definitions, deduplicates diamonds, skips side effects, detects cycles", testImportsAndCycles)
     , ("REPL: persistent multi-step state, redefinition, and error recovery", testReplSession)
     ]
 
@@ -458,6 +459,7 @@ testProjectWorkflow = bracket createUniqueTempDir removeDirectoryRecursive $ \ba
       hasDrawDot    <- doesFileExist (projDir </> "out" </> "images" </> "EvenOnes.dot")
       hasTraceDot   <- doesFileExist (projDir </> "out" </> "images" </> "even_ones_trace.dot")
       hasNoDotInLog <- fmap not (doesFileExist (projDir </> "out" </> "logs" </> "EvenOnes.dot"))
+      hasNoTestDraw <- fmap not (doesFileExist (projDir </> "out" </> "images" </> "tests" </> "basic" </> "EvenOnes.dot"))
       return $ do
         assertBool "tuskell check must succeed" checkOk
         assertBool "tuskell run must succeed" runOk
@@ -467,6 +469,7 @@ testProjectWorkflow = bracket createUniqueTempDir removeDirectoryRecursive $ \ba
         assertBool "diagram .dot in out/images/" hasDrawDot
         assertBool "trace graph .dot in out/images/" hasTraceDot
         assertBool "diagram .dot must not be in out/logs/" hasNoDotInLog
+        assertBool "imported main.tsk draw must not run during tests" hasNoTestDraw
 
 testProjectTomlParsing :: IO TestResult
 testProjectTomlParsing = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDir -> do
@@ -667,3 +670,81 @@ testTraceDanglingSymlinkReject = bracket createUniqueTempDir removeDirectoryRecu
         return $ do
           assertBool "dangling symlink trace must fail" (erFailed res)
           assertBool "dangling symlink target must not be created outside outDir" (not escapedExists)
+
+testImportsAndCycles :: IO TestResult
+testImportsAndCycles = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDir -> do
+  let libDir  = baseDir </> "lib"
+      outDir  = baseDir </> "out"
+      commonF = libDir </> "common.tsk"
+      bF      = libDir </> "b.tsk"
+      cF      = libDir </> "c.tsk"
+      mainF   = baseDir </> "main.tsk"
+      cycAF   = baseDir </> "cyc_a.tsk"
+      cycBF   = baseDir </> "cyc_b.tsk"
+      missF   = baseDir </> "missing_imp.tsk"
+  createDirectory libDir
+  writeFile commonF $ unlines
+    [ "alphabet Bin = 0 1"
+    , "dfa Base : Bin"
+    , "  start accept state q0 0->q0 1->q1"
+    , "  state q1 0->q1 1->q0"
+    , "draw Base"
+    ]
+  writeFile bF $ unlines
+    [ "import \"common.tsk\""
+    , "let B = minimize(Base)"
+    ]
+  writeFile cF $ unlines
+    [ "import \"common.tsk\""
+    , "let C = !Base"
+    ]
+  writeFile mainF $ unlines
+    [ "import \"lib/b.tsk\""
+    , "import \"lib/c.tsk\""
+    , "assert accepts(B, \"1010\")"
+    , "assert accepts(C, \"100\")"
+    ]
+  writeFile cycAF "import \"cyc_b.tsk\"\n"
+  writeFile cycBF "import \"cyc_a.tsk\"\n"
+  writeFile missF "import \"does_not_exist.tsk\"\n"
+
+  diamondOk <- compileAndRunFile mainF (flatOutputPaths outDir) False False False
+  sideEffectDraw <- doesFileExist (outDir </> "Base.dot")
+
+  cycRes <- case tokenize "import \"cyc_b.tsk\"\n" >>= parseProgram of
+    Left err  -> return (Left err)
+    Right ast -> resolveImports cycAF ast
+  missRes <- case tokenize "import \"does_not_exist.tsk\"\n" >>= parseProgram of
+    Left err  -> return (Left err)
+    Right ast -> resolveImports missF ast
+
+  let st0 = newReplState (flatOutputPaths outDir)
+  (st1, okB) <- evalReplSnippet st0 ("import " ++ show bF)
+  (st2, okC) <- evalReplSnippet st1 ("import " ++ show cF)
+  -- Modify common.tsk on disk and re-import to ensure REPL picks up updated definitions
+  writeFile commonF $ unlines
+    [ "alphabet Bin = 0 1"
+    , "dfa Base : Bin"
+    , "  start state q0 0->q0 1->q1"
+    , "  accept state q1 0->q1 1->q0"
+    ]
+  (st3, okReload) <- evalReplSnippet st2 ("import " ++ show commonF)
+  (_, okUpdated)  <- evalReplSnippet st3 "assert accepts(Base, \"1\")"
+  let identParseOk = case tokenize "alphabet A = a\ndfa import : A\n  start accept state import a->import\n" >>= parseProgram of
+        Right _ -> True
+        Left _  -> False
+
+  return $ do
+    assertBool "diamond import must succeed" diamondOk
+    assertBool "imported file's draw statement must be skipped" (not sideEffectDraw)
+    assertBool "REPL first import with shared dependency succeeds" okB
+    assertBool "REPL second import sharing dependency deduplicates alphabet" okC
+    assertBool "REPL reload after editing imported file succeeds" okReload
+    assertBool "REPL uses updated definition after re-import" okUpdated
+    assertBool "'import' remains valid as an identifier outside statement position" identParseOk
+    case cycRes of
+      Left err -> assertBool "cycle error mentions cycle" ("cycle" `isInfixOf` err)
+      Right _  -> Left "import cycle must be rejected"
+    case missRes of
+      Left err -> assertBool "missing import mentions file not found" ("not found" `isInfixOf` err)
+      Right _  -> Left "missing import file must be rejected"

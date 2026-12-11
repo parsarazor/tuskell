@@ -2,11 +2,14 @@ module Project
   ( ProjectConfig(..)
   , initProject
   , loadProjectConfig
+  , resolveImports
+  , resolveImportsFromDir
   , compileAndRunFile
   , runProject
   , testProject
   ) where
 
+import AST
 import Eval
 import Lexer
 import Parser
@@ -14,9 +17,11 @@ import Semantic
 import Control.Exception (IOException, evaluate, try)
 import Control.Monad (when)
 import Data.Char (isSpace)
-import Data.List (isPrefixOf, sort)
+import Data.List (intercalate, isPrefixOf, sort)
+import qualified Data.Set as S
 import System.Directory
-  ( createDirectoryIfMissing
+  ( canonicalizePath
+  , createDirectoryIfMissing
   , doesDirectoryExist
   , doesFileExist
   , listDirectory
@@ -26,6 +31,7 @@ import System.FilePath
   , isAbsolute
   , splitDirectories
   , takeBaseName
+  , takeDirectory
   , takeExtension
   , takeFileName
   )
@@ -129,7 +135,11 @@ starterMain projName = unlines
 starterTest :: String
 starterTest = unlines
   [ "// Starter Tuskell test suite"
-  , "alphabet Bin = 0 1"
+  , "import \"../src/main.tsk\""
+  , ""
+  , "assert accepts(EvenOnes, \"\")"
+  , "assert accepts(EvenOnes, \"1010\")"
+  , "assert rejects(EvenOnes, \"100\")"
   , ""
   , "dfa EndsWith01 : Bin"
   , "  start state q0 0->q1 1->q0"
@@ -138,8 +148,8 @@ starterTest = unlines
   , ""
   , "let R = regex Bin \"(0|1)*01\""
   , "assert equiv(EndsWith01, R)"
-  , "test EndsWith01 \"1001\""
-  , "test EndsWith01 \"1010\""
+  , "assert accepts(EndsWith01, \"1001\")"
+  , "assert rejects(EndsWith01, \"1010\")"
   ]
 
 loadProjectConfig :: FilePath -> IO (Either String ProjectConfig)
@@ -187,6 +197,70 @@ parseProjectConfig root content =
           Left ("tuskell.toml line " ++ show ln ++ ": '" ++ k ++ "' must be a relative path inside the project")
       | otherwise = Right (f v)
 
+isDefinitionDecl :: Decl -> Bool
+isDefinitionDecl DAlphabet{} = True
+isDefinitionDecl DMachine{}  = True
+isDefinitionDecl DCFG{}      = True
+isDefinitionDecl DPCP{}      = True
+isDefinitionDecl DSAT{}      = True
+isDefinitionDecl DLet{}      = True
+isDefinitionDecl _           = False
+
+resolveImports :: FilePath -> Program -> IO (Either String Program)
+resolveImports srcPath decls = do
+  canonRes <- try (canonicalizePath srcPath) :: IO (Either IOException FilePath)
+  let canon = either (const srcPath) id canonRes
+  fmap fst <$> resolveDecls True (takeDirectory canon) [canon] (S.singleton canon) decls
+
+resolveImportsFromDir :: FilePath -> Program -> IO (Either String Program)
+resolveImportsFromDir baseDir decls = do
+  canonRes <- try (canonicalizePath baseDir) :: IO (Either IOException FilePath)
+  let dir = either (const baseDir) id canonRes
+  fmap fst <$> resolveDecls True dir [] S.empty decls
+
+resolveDecls :: Bool -> FilePath -> [FilePath] -> S.Set FilePath -> Program -> IO (Either String (Program, S.Set FilePath))
+resolveDecls keepAll baseDir stack loaded decls = go loaded [] decls
+  where
+    go seen acc [] = return (Right (reverse acc, seen))
+    go seen acc (DImport ln relPath : rest)
+      | null (trim relPath) =
+          return (Left ("Import error at line " ++ show ln ++ ": empty import path"))
+      | otherwise = do
+          let target = if isAbsolute relPath then relPath else baseDir </> relPath
+          exists <- doesFileExist target
+          if not exists
+            then return (Left ("Import error at line " ++ show ln ++ ": file not found '" ++ relPath ++ "'"))
+            else do
+              canonRes <- try (canonicalizePath target) :: IO (Either IOException FilePath)
+              case canonRes of
+                Left ex ->
+                  return (Left ("Import error at line " ++ show ln ++ ": cannot resolve '" ++ relPath ++ "': " ++ show ex))
+                Right canon
+                  | canon `elem` stack ->
+                      return (Left ("Import cycle detected at line " ++ show ln ++ ": " ++ intercalate " -> " (reverse (canon : stack))))
+                  | canon `S.member` seen ->
+                      go seen acc rest
+                  | otherwise -> do
+                      srcRes <- try (do s <- readFile canon; _ <- evaluate (length s); return s) :: IO (Either IOException String)
+                      case srcRes of
+                        Left ex ->
+                          return (Left ("Import error at line " ++ show ln ++ " reading '" ++ relPath ++ "': " ++ show ex))
+                        Right src -> case tokenize src of
+                          Left err ->
+                            return (Left ("In imported file '" ++ relPath ++ "': " ++ err))
+                          Right toks -> case parseProgram toks of
+                            Left err ->
+                              return (Left ("In imported file '" ++ relPath ++ "': " ++ err))
+                            Right importedAst -> do
+                              subRes <- resolveDecls False (takeDirectory canon) (canon : stack) (S.insert canon seen) importedAst
+                              case subRes of
+                                Left err -> return (Left err)
+                                Right (importedDecls, seen') ->
+                                  go seen' (reverse importedDecls ++ acc) rest
+    go seen acc (d : rest)
+      | keepAll || isDefinitionDecl d = go seen (d : acc) rest
+      | otherwise                     = go seen acc rest
+
 compileAndRunFile :: FilePath -> OutputPaths -> Bool -> Bool -> Bool -> IO Bool
 compileAndRunFile srcPath outPaths dumpTokens dumpAST checkOnly = do
   srcRes <- try (do s <- readFile srcPath; _ <- evaluate (length s); return s) :: IO (Either IOException String)
@@ -204,25 +278,29 @@ compileAndRunFile srcPath outPaths dumpTokens dumpAST checkOnly = do
             mapM_ print tokens
           case parseProgram tokens of
             Left err -> hPutStrLn stderr err >> return False
-            Right ast -> do
+            Right rawAst -> do
               when dumpAST $ do
                 putStrLn "--- AST ---"
-                mapM_ print ast
-              let diags = checkProgram ast
-              mapM_ (putStrLn . formatDiagnostic) diags
-              if hasErrors diags
-                then do
-                  hPutStrLn stderr "Compilation aborted due to semantic / type / undecidability errors."
-                  return False
-                else if checkOnly
-                  then do
-                    putStrLn "Semantic, type & decidability checks passed with 0 errors."
-                    return True
-                  else do
-                    evalRes <- try (evalProgramWithPaths outPaths ast) :: IO (Either IOException EvalResult)
-                    case evalRes of
-                      Left ex -> hPutStrLn stderr ("I/O error during execution: " ++ show ex) >> return False
-                      Right res -> return (not (erFailed res))
+                mapM_ print rawAst
+              impRes <- resolveImports srcPath rawAst
+              case impRes of
+                Left err -> hPutStrLn stderr err >> return False
+                Right ast -> do
+                  let diags = checkProgram ast
+                  mapM_ (putStrLn . formatDiagnostic) diags
+                  if hasErrors diags
+                    then do
+                      hPutStrLn stderr "Compilation aborted due to semantic / type / undecidability errors."
+                      return False
+                    else if checkOnly
+                      then do
+                        putStrLn "Semantic, type & decidability checks passed with 0 errors."
+                        return True
+                      else do
+                        evalRes <- try (evalProgramWithPaths outPaths ast) :: IO (Either IOException EvalResult)
+                        case evalRes of
+                          Left ex -> hPutStrLn stderr ("I/O error during execution: " ++ show ex) >> return False
+                          Right res -> return (not (erFailed res))
 
 runProject :: FilePath -> Bool -> IO Bool
 runProject root checkOnly = do

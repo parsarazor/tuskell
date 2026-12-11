@@ -150,8 +150,10 @@ my_automata/
 
 Comments start with `//`. Identifiers are case-sensitive; input strings use double quotes `"..."`.
 
-### Alphabets
+### Alphabets & Imports
 ```tuskell
+import "../src/main.tsk"   // imports definitions (alphabet, machines, let) without running draw/trace/test
+
 alphabet Bin = 0 1
 alphabet AB  = a b
 ```

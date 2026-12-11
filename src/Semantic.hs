@@ -97,15 +97,18 @@ checkProgramFrom env decls =
   in (res { seDiags = [] }, seDiags res)
 
 checkDecl :: SemEnv -> Decl -> SemEnv
+checkDecl env (DImport _ _) = env
 checkDecl env (DAlphabet ln mName syms) =
-  let key  = maybe defaultAlphaKey id mName
-      env1 = if length (nub syms) /= length syms
-               then addDiag ln DWarning ("Duplicate symbols in alphabet '" ++ key ++ "'") env
-               else env
-      env2 = if M.member key (seAlphas env1)
-               then addDiag ln DError ("Redefinition of alphabet '" ++ key ++ "'") env1
-               else env1
-  in env2 { seAlphas = M.insert key (S.fromList syms) (seAlphas env2) }
+  let key    = maybe defaultAlphaKey id mName
+      symSet = S.fromList syms
+      env1   = if length (nub syms) /= length syms
+                 then addDiag ln DWarning ("Duplicate symbols in alphabet '" ++ key ++ "'") env
+                 else env
+      env2   = case M.lookup key (seAlphas env1) of
+                 Just prev | seAllowRedef env1 && prev == symSet -> env1
+                 Just _    -> addDiag ln DError ("Redefinition of alphabet '" ++ key ++ "'") env1
+                 Nothing   -> env1
+  in env2 { seAlphas = M.insert key symSet (seAlphas env2) }
 
 checkDecl env (DMachine ln kind mname mInAlpha mOutAlpha states) =
   let inKey  = maybe defaultAlphaKey id mInAlpha
