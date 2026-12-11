@@ -4,6 +4,8 @@ module Project
   , loadProjectConfig
   , resolveImports
   , resolveImportsFromDir
+  , resolveImportsWithSeen
+  , resolveImportsFromDirWithSeen
   , compileAndRunFile
   , runProject
   , testProject
@@ -207,18 +209,24 @@ isDefinitionDecl DLet{}      = True
 isDefinitionDecl _           = False
 
 resolveImports :: FilePath -> Program -> IO (Either String Program)
-resolveImports srcPath decls = do
-  canonRes <- try (canonicalizePath srcPath) :: IO (Either IOException FilePath)
-  let canon = either (const srcPath) id canonRes
-  res <- resolveDecls True (takeDirectory canon) [canon] (S.singleton canon) decls
-  return (fmap fst res)
+resolveImports srcPath decls =
+  fmap fst <$> resolveImportsWithSeen srcPath S.empty decls
 
 resolveImportsFromDir :: FilePath -> Program -> IO (Either String Program)
-resolveImportsFromDir baseDir decls = do
+resolveImportsFromDir baseDir decls =
+  fmap fst <$> resolveImportsFromDirWithSeen baseDir S.empty decls
+
+resolveImportsWithSeen :: FilePath -> S.Set FilePath -> Program -> IO (Either String (Program, S.Set FilePath))
+resolveImportsWithSeen srcPath seen decls = do
+  canonRes <- try (canonicalizePath srcPath) :: IO (Either IOException FilePath)
+  let canon = either (const srcPath) id canonRes
+  resolveDecls True (takeDirectory canon) [canon] (S.insert canon seen) decls
+
+resolveImportsFromDirWithSeen :: FilePath -> S.Set FilePath -> Program -> IO (Either String (Program, S.Set FilePath))
+resolveImportsFromDirWithSeen baseDir seen decls = do
   canonRes <- try (canonicalizePath baseDir) :: IO (Either IOException FilePath)
   let dir = either (const baseDir) id canonRes
-  res <- resolveDecls True dir [] S.empty decls
-  return (fmap fst res)
+  resolveDecls True dir [] seen decls
 
 resolveDecls :: Bool -> FilePath -> [FilePath] -> S.Set FilePath -> Program -> IO (Either String (Program, S.Set FilePath))
 resolveDecls keepAll baseDir stack loaded decls = go loaded [] decls

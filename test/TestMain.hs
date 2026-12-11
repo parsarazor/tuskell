@@ -718,9 +718,15 @@ testImportsAndCycles = bracket createUniqueTempDir removeDirectoryRecursive $ \b
     Left err  -> return (Left err)
     Right ast -> resolveImports missF ast
 
+  let st0 = newReplState (flatOutputPaths outDir)
+  (st1, okB) <- evalReplSnippet st0 ("import " ++ show bF)
+  (_, okC)   <- evalReplSnippet st1 ("import " ++ show cF)
+
   return $ do
     assertBool "diamond import must succeed" diamondOk
     assertBool "imported file's draw statement must be skipped" (not sideEffectDraw)
+    assertBool "REPL first import with shared dependency succeeds" okB
+    assertBool "REPL second import sharing dependency deduplicates alphabet" okC
     case cycRes of
       Left err -> assertBool "cycle error mentions cycle" ("cycle" `isInfixOf` err)
       Right _  -> Left "import cycle must be rejected"
