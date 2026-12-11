@@ -251,7 +251,10 @@ checkDecl env (DTest ln expr inp mExp _) =
 
 checkDecl env (DRun ln expr inp _) =
   let (mTy, env1) = checkExpr env expr
-  in checkInputChars ln mTy inp env1
+  in case mTy of
+       Just TPCP_T -> addDiag ln DError "Type error: 'run' is not supported on PCP instances (use 'solve')" env1
+       Just TSAT_T -> addDiag ln DError "Type error: 'run' is not supported on SAT formulas (use 'solve' or 'reduce')" env1
+       _           -> checkInputChars ln mTy inp env1
 
 checkDecl env (DAssert ln akind) = case akind of
   AEquiv e1 e2 ->
@@ -292,7 +295,10 @@ checkDecl env (DDraw _ expr _) =
 
 checkDecl env (DTrace ln expr inp _ _) =
   let (mTy, env1) = checkExpr env expr
-  in checkInputChars ln mTy inp env1
+  in case mTy of
+       Just TPCP_T -> addDiag ln DError "Type error: 'trace' is not supported on PCP instances (use 'solve')" env1
+       Just TSAT_T -> addDiag ln DError "Type error: 'trace' is not supported on SAT formulas (use 'solve' or 'reduce')" env1
+       _           -> checkInputChars ln mTy inp env1
 
 checkDecl env (DToRegex ln expr) =
   let (mTy, env1) = checkExpr env expr

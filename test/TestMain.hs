@@ -67,6 +67,7 @@ main = do
     , ("Semantic: alphabet redefinition is an error", testAlphaRedefError)
     , ("Semantic: TM input alphabet rejects blank '_'", testTMBlankAlphaError)
     , ("Semantic: state cannot be both accept and reject", testAcceptAndRejectError)
+    , ("Semantic: run/trace on PCP and SAT fail at compile time", testRunTracePcpSatError)
     , ("Automata: dfaEquivalent handles differing alphabets in both orders", testDFAEquivDiffAlpha)
     , ("Automata: productDFA handles differing alphabets without Map.! crash", testProductDiffAlpha)
     , ("Regex: dfaToRegex escapes metacharacters and round-trips", testRegexMetaEscape)
@@ -144,6 +145,24 @@ testAcceptAndRejectError = return $ case checkSource src of
       [ "alphabet A = a"
       , "tm T : A"
       , "  start accept reject state q0"
+      ]
+
+testRunTracePcpSatError :: IO TestResult
+testRunTracePcpSatError = return $ case checkSource src of
+  Left err -> Left ("unexpected parse error: " ++ err)
+  Right ds -> do
+    let errs = filter (\d -> diagLevel d == DError) ds
+    assertEq "all 4 invalid run/trace statements produce errors" 4 (length errs)
+  where
+    src = unlines
+      [ "pcp P"
+      , "  tile a/a"
+      , "sat F"
+      , "  clause x1 | !x1"
+      , "run P \"a\""
+      , "trace P \"a\" to \"p.log\""
+      , "run F \"a\""
+      , "trace F \"a\" to \"f.log\""
       ]
 
 testDFAEquivDiffAlpha :: IO TestResult
@@ -450,6 +469,8 @@ testProjectTomlParsing = bracket createUniqueTempDir removeDirectoryRecursive $ 
   badEsc <- loadProjectConfig baseDir
   writeFile (baseDir </> "tuskell.toml") "entry = src/lesson#2.tsk # trailing comment\n"
   hashPath <- loadProjectConfig baseDir
+  writeFile (baseDir </> "tuskell.toml") "entyr = \"src/main.tsk\"\n"
+  unknownKey <- loadProjectConfig baseDir
   let nonAsciiDir = baseDir </> "caf\233"
   nonAsciiInit <- initProject nonAsciiDir
   nonAsciiCfg  <- loadProjectConfig nonAsciiDir
@@ -467,6 +488,9 @@ testProjectTomlParsing = bracket createUniqueTempDir removeDirectoryRecursive $ 
     case hashPath of
       Left err  -> Left ("unexpected hash path error: " ++ err)
       Right cfg -> assertEq "unquoted hash path" "src/lesson#2.tsk" (pcEntry cfg)
+    case unknownKey of
+      Left err -> assertBool "unknown key error mentions 'entyr'" ("entyr" `isInfixOf` err)
+      Right _  -> Left "unknown key 'entyr' in tuskell.toml must fail"
     case nonAsciiInit of
       Left err -> Left ("non-ASCII initProject failed: " ++ err)
       Right () -> case nonAsciiCfg of

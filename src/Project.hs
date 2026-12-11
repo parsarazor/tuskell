@@ -180,7 +180,7 @@ parseProjectConfig root content =
       "tests_dir"  -> validateRel ln k v (\p -> cfg { pcTestsDir = p })
       "logs_dir"   -> validateRel ln k v (\p -> cfg { pcLogsDir = p })
       "images_dir" -> validateRel ln k v (\p -> cfg { pcImagesDir = p })
-      _            -> Right cfg
+      _            -> Left ("tuskell.toml line " ++ show ln ++ ": unknown configuration key '" ++ k ++ "'")
 
     validateRel ln k v f
       | null v || isAbsolute v || ".." `elem` splitDirectories v =
