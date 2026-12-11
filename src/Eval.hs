@@ -261,6 +261,7 @@ evalDeclsFrom paths env decls = do
   foldM (stepDecl paths) (env { rtFailed = False }) decls
 
 stepDecl :: OutputPaths -> RTEnv -> Decl -> IO RTEnv
+stepDecl _ env (DImport _ _) = return env
 stepDecl _ env (DAlphabet _ mName syms) = do
   let key = fromMaybe defaultAlphaKey mName
   return env { rtAlphas = M.insert key (S.fromList syms) (rtAlphas env) }

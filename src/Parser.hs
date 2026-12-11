@@ -65,6 +65,7 @@ parseProgram toks = go (skipNewlines toks) []
       go (skipNewlines rest) (decl : acc)
 
 parseDecl :: [Token] -> ParseResult Decl
+parseDecl (Token l TImport   : ts) = parseImport l ts
 parseDecl (Token l TAlphabet : ts) = parseAlphabet l ts
 parseDecl (Token l TDFA      : ts) = parseMachine l KDFA ts
 parseDecl (Token l TNFA      : ts) = parseMachine l KNFA ts
@@ -87,6 +88,12 @@ parseDecl (Token l TProfile  : ts) = parseProfile l ts
 parseDecl (Token l k : _) =
   Left $ "Syntax error at line " ++ show l ++ ": unexpected token " ++ show k ++ " at start of statement"
 parseDecl [] = Left "Syntax error: unexpected end of input"
+
+parseImport :: Int -> [Token] -> ParseResult Decl
+parseImport ln ts = do
+  ((_, path), ts1) <- expectString "file path after 'import'" ts
+  ts2 <- expectLineEnd ts1
+  Right (DImport ln path, ts2)
 
 parseAlphabet :: Int -> [Token] -> ParseResult Decl
 parseAlphabet ln (Token _ (TWord name) : Token _ TEq : ts) = do

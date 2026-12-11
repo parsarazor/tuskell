@@ -8,6 +8,7 @@ module Repl
 import Eval
 import Lexer
 import Parser
+import Project (resolveImports, resolveImportsFromDir)
 import Semantic
 import Control.Exception (IOException, evaluate, try)
 import Data.Char (isSpace)
@@ -23,7 +24,10 @@ newReplState :: OutputPaths -> ReplState
 newReplState paths = ReplState emptyReplSemEnv emptyRTEnv paths
 
 evalReplSnippet :: ReplState -> String -> IO (ReplState, Bool)
-evalReplSnippet st src
+evalReplSnippet st src = evalReplSnippetWith Nothing st src
+
+evalReplSnippetWith :: Maybe FilePath -> ReplState -> String -> IO (ReplState, Bool)
+evalReplSnippetWith mSrcPath st src
   | null (trim src) = return (st, True)
   | otherwise = case tokenize src of
       Left err -> do
@@ -33,21 +37,29 @@ evalReplSnippet st src
         Left err -> do
           hPutStrLn stderr err
           return (st, False)
-        Right decls -> do
-          let (sem', diags) = checkProgramFrom (rsSem st) decls
-          mapM_ (putStrLn . formatDiagnostic) diags
-          if hasErrors diags
-            then return (st, False)
-            else do
-              res <- try (evalDeclsFrom (rsOutPaths st) (rsRT st) decls) :: IO (Either IOException RTEnv)
-              case res of
-                Left ex -> do
-                  hPutStrLn stderr ("I/O error: " ++ show ex)
-                  return (st, False)
-                Right rt' ->
-                  if rtEnvFailed rt'
-                    then return (st, False)
-                    else return (st { rsSem = sem', rsRT = rt' }, True)
+        Right rawDecls -> do
+          impRes <- case mSrcPath of
+            Just p  -> resolveImports p rawDecls
+            Nothing -> resolveImportsFromDir "." rawDecls
+          case impRes of
+            Left err -> do
+              hPutStrLn stderr err
+              return (st, False)
+            Right decls -> do
+              let (sem', diags) = checkProgramFrom (rsSem st) decls
+              mapM_ (putStrLn . formatDiagnostic) diags
+              if hasErrors diags
+                then return (st, False)
+                else do
+                  res <- try (evalDeclsFrom (rsOutPaths st) (rsRT st) decls) :: IO (Either IOException RTEnv)
+                  case res of
+                    Left ex -> do
+                      hPutStrLn stderr ("I/O error: " ++ show ex)
+                      return (st, False)
+                    Right rt' ->
+                      if rtEnvFailed rt'
+                        then return (st, False)
+                        else return (st { rsSem = sem', rsRT = rt' }, True)
 
 runRepl :: OutputPaths -> IO ()
 runRepl outPaths = do
@@ -111,7 +123,7 @@ loadFileIntoRepl st path = do
       hPutStrLn stderr ("I/O error reading '" ++ path ++ "': " ++ show ex)
       return st
     Right src -> do
-      (st', ok) <- evalReplSnippet st src
+      (st', ok) <- evalReplSnippetWith (Just path) st src
       if ok
         then putStrLn $ "Loaded " ++ path
         else hPutStrLn stderr ("Failed to load " ++ path ++ " (previous environment preserved)")

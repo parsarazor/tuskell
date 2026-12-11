@@ -97,6 +97,7 @@ checkProgramFrom env decls =
   in (res { seDiags = [] }, seDiags res)
 
 checkDecl :: SemEnv -> Decl -> SemEnv
+checkDecl env (DImport _ _) = env
 checkDecl env (DAlphabet ln mName syms) =
   let key  = maybe defaultAlphaKey id mName
       env1 = if length (nub syms) /= length syms
