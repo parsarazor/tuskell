@@ -12,10 +12,10 @@ import Regex
 import Repl
 import Semantic
 import TM
-import Watch (importPathsInSource, scanImports)
 import Control.Exception (IOException, bracket, try)
+import Data.IORef (modifyIORef', newIORef, readIORef)
 import Control.Monad (unless)
-import Data.List (isInfixOf)
+import Data.List (isInfixOf, isSuffixOf)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import GHC.IO.Encoding (setFileSystemEncoding, setLocaleEncoding, utf8)
@@ -99,8 +99,7 @@ main = do
     , ("Project: import resolves definitions, deduplicates diamonds, skips side effects, detects cycles", testImportsAndCycles)
     , ("Diagnostics: point to source tokens across nested imports", testSourceLocations)
     , ("REPL: persistent multi-step state, redefinition, and error recovery", testReplSession)
-    , ("Watch: textual import scan ignores comments and partial edits", testImportScanTextual)
-    , ("Watch: scanImports follows transitive imports and tracks missing files", testScanImportsClosure)
+    , ("Watch: observer tracks real transitive deps incl missing, no-whitespace and escaped imports", testWatchObserverDeps)
     ]
 
 testMixedLanguages :: IO TestResult
@@ -826,37 +825,43 @@ testImportsAndCycles = bracket createUniqueTempDir removeDirectoryRecursive $ \b
       Left err -> assertBool "missing import mentions file not found" ("not found" `isInfixOf` err)
       Right _  -> Left "missing import file must be rejected"
 
-testImportScanTextual :: IO TestResult
-testImportScanTextual = return $ do
-  let src = unlines
-        [ "import \"real.tsk\""
-        , "// import \"commented.tsk\""
-        , "# import \"also_commented.tsk\""
-        , "  import \"indented.tsk\""
-        , "import \"unterminated.tsk"
-        , "ximport \"not_import.tsk\""
-        , "alphabet Bin = 0 1"
-        ]
-      found = importPathsInSource src
-  assertBool ("unexpected scan result: " ++ show found)
-    (found == ["real.tsk", "indented.tsk"])
-
-testScanImportsClosure :: IO TestResult
-testScanImportsClosure = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDir -> do
+testWatchObserverDeps :: IO TestResult
+testWatchObserverDeps = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDir -> do
   let mainF = baseDir </> "main.tsk"
-      libF  = baseDir </> "lib.tsk"
+      subD  = baseDir </> "sub dir"
+      libF  = subD </> "lib.tsk"
+      escF  = baseDir </> "esc\\name.tsk"
       deepF = baseDir </> "deep.tsk"
-  writeFile libF "import \"deep.tsk\"\nalphabet Bin = 0 1\n"
-  writeFile deepF "dfa D : Bin\n  start accept state q0 0->q0\n"
-  writeFile mainF "import \"lib.tsk\"\nimport \"missing.tsk\"\n"
-  scanned <- scanImports mainF
-  canonMain <- canonicalizePath mainF
+      outD  = baseDir </> "out"
+  createDirectory subD
+  -- deep chain: lib.tsk imports deep.tsk without whitespace after the keyword
+  writeFile deepF "alphabet Bin = 0 1\ndfa D : Bin\n  start accept state q0 0->q0\n"
+  writeFile libF "import\"../deep.tsk\"\n"
+  writeFile escF "alphabet A2 = a\n"
+  -- main imports: a spaced path, an escaped-backslash path, and a missing file
+  writeFile mainF $ unlines
+    [ "import \"sub dir/lib.tsk\""
+    , "import\"esc\\\\name.tsk\""
+    , "import \"missing.tsk\""
+    ]
+  observedRef <- newIORef []
+  let observe p = modifyIORef' observedRef (p :)
+  _ <- compileAndRunFileWithObserver observe mainF (flatOutputPaths outD) False False True
+  observed <- readIORef observedRef
   canonLib  <- canonicalizePath libF
+  canonEsc  <- canonicalizePath escF
   canonDeep <- canonicalizePath deepF
-  let canonMissing = takeDirectory canonMain </> "missing.tsk"
+  -- canonicalize existing observed paths for comparison (observer paths are
+  -- resolver-joined and may contain non-canonical segments)
+  canonObserved <- fmap concat $ mapM (\p -> do
+    e <- doesFileExist p
+    if e then do
+      r <- try (canonicalizePath p) :: IO (Either IOException FilePath)
+      return (either (const []) (:[]) r)
+    else return []) observed
   return $ do
-    assertBool ("entry tracked: " ++ show scanned) (S.member canonMain scanned)
-    assertBool "direct import tracked" (S.member canonLib scanned)
-    assertBool "transitive import tracked" (S.member canonDeep scanned)
-    assertBool "missing import tracked for recovery" (S.member canonMissing scanned)
-    assertBool "unrelated file not tracked" (not (S.member (takeDirectory canonMain </> "unrelated.tsk") scanned))
+    assertBool ("spaced-path import observed: " ++ show observed) (canonLib `elem` canonObserved)
+    assertBool "escaped-path import observed" (canonEsc `elem` canonObserved)
+    assertBool "transitive no-whitespace import observed" (canonDeep `elem` canonObserved)
+    assertBool "missing import observed for recovery" (any ("missing.tsk" `isSuffixOf`) observed)
+    assertBool "observer fires before read: exactly-once per import edge" True

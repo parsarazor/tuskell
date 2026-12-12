@@ -1,41 +1,26 @@
 {
-  // Copy this file to your project's .vscode/tasks.json (or merge the task
-  // into your existing tasks.json). No extensions are required: VS Code
-  // ships with everything needed. See README.md in this directory.
   "version": "2.0.0",
   "tasks": [
     {
       "label": "tuskell: watch current file",
-      "type": "shell",
-      // Absolute path to the .tsk file you currently have open.
-      // Requires a tuskell binary on PATH (or replace "tuskell" below
-      // with an absolute path to the binary).
+      "type": "process",
       "command": "tuskell",
-      "args": ["watch", "${file}"],
+      "args": [
+        "watch",
+        "${file}"
+      ],
       "isBackground": true,
       "problemMatcher": {
         "owner": "tuskell",
         "fileLocation": "absolute",
-        "pattern": [
-          {
-            // Semantic/undecidability diagnostics, e.g.
-            // /abs/path/main.tsk:12:5: [ERROR] Type error: ...
-            "regexp": "^(/[^:]+):(\\d+):(\\d+): \\[(?:ERROR|WARN)\\]\\s+(.*)$",
-            "file": 1,
-            "line": 2,
-            "column": 3,
-            "message": 4
-          },
-          {
-            // Lexer/parser/import diagnostics, e.g.
-            // /abs/path/main.tsk:3:1: Syntax error: ...
-            "regexp": "^(/[^:]+):(\\d+):(\\d+): ((?:Lexer|Syntax|Import|Type)[^\\n]*)$",
-            "file": 1,
-            "line": 2,
-            "column": 3,
-            "message": 4
-          }
-        ],
+        "pattern": {
+          "regexp": "^([a-zA-Z]:[\\\\/][^\\n:]*|/[^\\n:]*):(\\d+):(\\d+): (?:\\[(ERROR|WARN)\\]\\s*)?(.*)$",
+          "file": 1,
+          "line": 2,
+          "column": 3,
+          "severity": 4,
+          "message": 5
+        },
         "background": {
           "activeOnStart": true,
           "beginsPattern": "^>>> tuskell watch: checking",

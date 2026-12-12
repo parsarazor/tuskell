@@ -174,6 +174,16 @@ my_automata/
 - Single-file mode writes all `.log`, `.dot`, and `.png` files directly into `--out` (default `./out`).
 - Flags: `--out <dir>`, `--check-only`, `--dump-tokens`, `--dump-ast`, `--help`.
 
+### D. Editor Watch Mode (on-save diagnostics)
+```bash
+./build/tuskell watch path/to/main.tsk   # re-checks on every save; never executes
+```
+`tuskell watch` re-runs the static checks whenever the file or anything in its
+transitive import closure changes, printing absolute `path:line:col` diagnostics
+bracketed by machine-readable begin/end markers. VS Code users can wire this
+into the Problems panel as a background task — no extension needed; see
+[`editors/tasks/`](editors/tasks/README.md).
+
 ---
 
 ## 3. Tuskell Syntax Guide
