@@ -11,9 +11,10 @@ They are marked as generated in `src/.gitattributes`.
 
 ## Regenerate
 
-From this directory, with a Tree-sitter CLI supporting ABI 14:
+From this directory, using the pinned Tree-sitter CLI version 0.27.2:
 
 ```sh
+npm install -g tree-sitter-cli@0.27.2
 tree-sitter generate src/grammar.json --abi 14
 rm -f src/node-types.json src/tree_sitter/alloc.h src/tree_sitter/array.h
 ```
@@ -27,6 +28,8 @@ tree-sitter test -p .
 tree-sitter parse -p . ../../examples/*.tsk --json-summary
 tree-sitter query ../zed/languages/tuskell/highlights.scm ../../examples/sipser_full_tour.tsk -p . --captures
 tree-sitter query ../zed/languages/tuskell/brackets.scm ../../examples/sipser_full_tour.tsk -p . --captures
+printf 'run import "0"' >/tmp/tuskell-no-final-newline.tsk
+tree-sitter parse -p . /tmp/tuskell-no-final-newline.tsk
 ```
 
 The corpus covers nested expressions, declarations, transitions, contextual `import`/`assert accepts`/`assert rejects`, Unicode identifiers, comments, strings, escaped characters, CFG/PCP/SAT forms, and numeric limits. The parse command should report all example files as successful.

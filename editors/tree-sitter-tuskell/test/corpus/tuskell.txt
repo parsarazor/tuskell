@@ -5,6 +5,7 @@ declarations and nested expressions
 alphabet Bin = 0 1
 mealy Times3 : Bin -> Bin
 let Times9 = minimize((Times3 >> Times3) & !(Times3 . Times3))*
+let 12Foo = Times9
 assert equiv(Times9, minimize(Times9))
 assert nonempty(Times9)
 
@@ -33,6 +34,11 @@ assert nonempty(Times9)
             (parenthesized_expression
               (identifier)
               (identifier)))))))
+  (statement
+    (let_statement
+      (identifier)
+      (expression
+        (identifier))))
   (statement
     (assert_statement
       (parenthesized_arguments
@@ -221,8 +227,8 @@ unicode identifiers, escapes, and comments
 # hash comment
 alphabet Alphabetπ = 'α' '\n' '\''
 // slash comment
-let Μηχανή = regex Alphaπ "(α|β)*"
-assert accepts(Μηχανή, "α\n\"β")
+let Μηχανή = regex Alphaπ "(α|β|//|#)*"
+assert accepts(Μηχανή, "α\n\"β // # not comments")
 
 --------------------------------------------------------------------------------
 
