@@ -21,7 +21,7 @@ import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import GHC.IO.Encoding (setFileSystemEncoding, setLocaleEncoding, utf8)
 import System.CPUTime (getCPUTime)
-import System.Directory (canonicalizePath, createDirectory, createDirectoryLink, createFileLink, doesFileExist, getTemporaryDirectory, removeDirectoryRecursive)
+import System.Directory (canonicalizePath, createDirectory, createDirectoryLink, createFileLink, doesFileExist, getTemporaryDirectory, removeDirectoryRecursive, removeFile)
 import System.Exit (exitFailure, exitSuccess)
 import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr)
@@ -101,6 +101,13 @@ main = do
     , ("Eval: trace path through symlinked parent directory is rejected", testTraceSymlinkReject)
     , ("Eval: trace path through dangling symlink is rejected", testTraceDanglingSymlinkReject)
     , ("Project: new/run/check/test separates logs and images cleanly", testProjectWorkflow)
+    , ("Project: static errors reject test on PCP/SAT and unsupported profile targets", testProjectStaticCommandErrors)
+    , ("Project: empty and purely exploratory test suites are not successful", testProjectEmptyAndExploratorySuites)
+    , ("Project: timed-out exploratory test/run is inconclusive even with passing assertions", testProjectTimeoutInconclusive)
+    , ("Project: PDA and TM timeouts are tracked across commands", testBoundedCommands)
+    , ("Project: timed-out membership assertion is inconclusive rather than a true failure", testProjectAssertionTimeoutInconclusive)
+    , ("Project: Mealy expected output alone is a verifiable passing check", testProjectMealyExpectedOutputPasses)
+    , ("Project: true assertion failure remains a failing test suite", testProjectTrueFailureStillFails)
     , ("Project: tuskell.toml parses single/double quotes and inline comments", testProjectTomlParsing)
     , ("Project: import resolves definitions, deduplicates diamonds, skips side effects, detects cycles", testImportsAndCycles)
     , ("Diagnostics: point to source tokens across nested imports", testSourceLocations)
@@ -555,6 +562,7 @@ testTracePaths = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDir
   existsEscape <- doesFileExist (baseDir </> "escape.log")
   return $ do
     assertBool "traversal trace must fail" (erFailed r1)
+    assertEq "traversal is an execution error" ExecutionError (erStatus r1)
     assertBool "escaped file must not exist" (not existsEscape)
     assertBool "nested relative trace must succeed" (not (erFailed r2) && existsNested)
   where
@@ -591,6 +599,186 @@ testProjectWorkflow = bracket createUniqueTempDir removeDirectoryRecursive $ \ba
         assertBool "trace graph .dot in out/images/" hasTraceDot
         assertBool "diagram .dot must not be in out/logs/" hasNoDotInLog
         assertBool "imported main.tsk draw must not run during tests" hasNoTestDraw
+
+testProjectStaticCommandErrors :: IO TestResult
+testProjectStaticCommandErrors = return $ do
+  unsupported <- checkSource unsupportedSrc
+  let errs = filter ((== DError) . diagLevel) unsupported
+  assertEq "PCP/SAT test and unsupported profiles produce six static errors" 6 (length errs)
+  assertBool "test on PCP is rejected statically" (any (("Type error: 'test' is not supported on PCP instances" `isInfixOf`) . diagMsg) errs)
+  assertBool "test on SAT is rejected statically" (any (("Type error: 'test' is not supported on SAT formulas" `isInfixOf`) . diagMsg) errs)
+  assertBool "unsupported profile targets are rejected statically" (any (("Type error: 'profile' supports only DFA, NFA, TM, or PDA" `isInfixOf`) . diagMsg) errs)
+  supported <- checkSource supportedProfileSrc
+  assertBool ("DFA/NFA/TM/PDA profiles must remain supported: " ++ show supported) (not (hasErrors supported))
+  where
+    unsupportedSrc = unlines
+      [ "alphabet A = a"
+      , "mealy M : A -> A"
+      , "  start state q a/a->q"
+      , "cfg G : A"
+      , "  S -> a"
+      , "pcp P"
+      , "  tile a/a"
+      , "sat F"
+      , "  clause x"
+      , "test P \"a\""
+      , "test F \"a\""
+      , "profile M \"a\""
+      , "profile G \"a\""
+      , "profile P \"a\""
+      , "profile F \"a\""
+      ]
+    supportedProfileSrc = unlines
+      [ "alphabet A = a"
+      , "dfa D : A"
+      , "  start accept state q a->q"
+      , "nfa N : A"
+      , "  start accept state q"
+      , "tm T : A"
+      , "  start state q"
+      , "pda P : A"
+      , "  start accept state q"
+      , "profile D \"a\""
+      , "profile N \"a\""
+      , "profile T \"a\""
+      , "profile P \"a\""
+      ]
+
+writeStarterProjectTest :: FilePath -> String -> IO (Either String ())
+writeStarterProjectTest projDir testSrc = do
+  initRes <- initProject projDir
+  case initRes of
+    Left err -> return (Left err)
+    Right () -> do
+      writeFile (projDir </> "tests" </> "basic.tsk") testSrc
+      return (Right ())
+
+testProjectEmptyAndExploratorySuites :: IO TestResult
+testProjectEmptyAndExploratorySuites = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDir -> do
+  let projDir = baseDir </> "demo"
+      exploratorySrc = unlines
+        [ "alphabet A = a"
+        , "dfa D : A"
+        , "  start accept state q a->q"
+        , "test D \"a\""
+        ]
+  initRes <- initProject projDir
+  case initRes of
+    Left err -> return (Left ("initProject failed: " ++ err))
+    Right () -> do
+      removeFile (projDir </> "tests" </> "basic.tsk")
+      emptyOk <- testProject projDir
+      writeFile (projDir </> "tests" </> "basic.tsk") exploratorySrc
+      exploratoryOk <- testProject projDir
+      return $ do
+        assertBool "zero .tsk test files must not succeed" (not emptyOk)
+        assertBool "purely exploratory tests must not be reported as verified" (not exploratoryOk)
+
+testProjectTimeoutInconclusive :: IO TestResult
+testProjectTimeoutInconclusive = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDir -> do
+  let machineSrc = unlines
+        [ "alphabet A = a"
+        , "dfa D : A"
+        , "  start accept state q a->q"
+        , "tm Loop : A"
+        , "  start state q0 a/a,S->q0"
+        , "  accept state qa"
+        , "  reject state qr"
+        , "assert accepts(D, \"a\")"
+        ]
+      testProjDir = baseDir </> "demo-test"
+      runProjDir  = baseDir </> "demo-run"
+  testInit <- writeStarterProjectTest testProjDir (machineSrc ++ "test Loop \"a\" limit 2\n")
+  runInit  <- writeStarterProjectTest runProjDir (machineSrc ++ "run Loop \"a\" limit 2\n")
+  case (testInit, runInit) of
+    (Right (), Right ()) -> do
+      testOk <- testProject testProjDir
+      runOk  <- testProject runProjDir
+      return $ do
+        assertBool "a timed-out exploratory test must make the suite non-zero even with a passing assertion" (not testOk)
+        assertBool "a timed-out exploratory run must make the suite non-zero even with a passing assertion" (not runOk)
+    (Left err, _) -> return (Left ("test project setup failed: " ++ err))
+    (_, Left err) -> return (Left ("run project setup failed: " ++ err))
+
+testBoundedCommands :: IO TestResult
+testBoundedCommands = bracket createUniqueTempDir removeDirectoryRecursive $ \dir -> do
+  let src = unlines
+        [ "alphabet A = a"
+        , "pda Push : A"
+        , "  start state p eps,eps/X->p"
+        , "tm Loop : A"
+        , "  start state q a/a,R->q _/_,R->q"
+        , "test Push \"\" limit 3"
+        , "trace Push \"\" limit 3"
+        , "trace Loop \"a\" limit 2"
+        , "profile Push \"\" limit 3"
+        , "profile Loop \"a\" \"aa\" limit 2"
+        ]
+  case tokenize src >>= parseProgram of
+    Left err -> return (Left err)
+    Right ast -> do
+      res <- evalProgram dir ast
+      return $ do
+        assertBool "bounded commands type-check" (not (hasErrors (checkProgram ast)))
+        assertBool "standalone exploration remains successful" (not (erFailed res))
+        assertEq "exploration does not verify" 0 (erCheckCount res)
+        assertEq "one timeout per input" 6 (erTimeoutCount res)
+
+testProjectAssertionTimeoutInconclusive :: IO TestResult
+testProjectAssertionTimeoutInconclusive = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDir -> do
+  let projDir = baseDir </> "demo-assert"
+      src = unlines
+        [ "alphabet A = a"
+        , "tm Loop : A"
+        , "  start state q0 a/a,S->q0"
+        , "  accept state qa"
+        , "  reject state qr"
+        , "assert rejects(Loop, \"a\") limit 2"
+        ]
+  initRes <- writeStarterProjectTest projDir src
+  case (initRes, tokenize src >>= parseProgram) of
+    (Left err, _) -> return (Left ("project setup failed: " ++ err))
+    (_, Left err) -> return (Left ("parse error: " ++ err))
+    (Right (), Right ast) -> do
+      evalRes <- evalProgram (baseDir </> "eval-out") ast
+      projectOk <- testProject projDir
+      return $ do
+        assertBool "source has no semantic errors" (not (hasErrors (checkProgram ast)))
+        assertBool "assertion timeout is unsuccessful but not a true failure" (erFailed evalRes && erStatus evalRes == AssertionTimeout)
+        assertEq "assertion timeout is counted structurally" 1 (erTimeoutCount evalRes)
+        assertBool "project suite must not succeed on an assertion timeout" (not projectOk)
+
+testProjectMealyExpectedOutputPasses :: IO TestResult
+testProjectMealyExpectedOutputPasses = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDir -> do
+  let projDir = baseDir </> "demo"
+      src = unlines
+        [ "alphabet Bin = 0 1"
+        , "mealy Identity : Bin -> Bin"
+        , "  start state q 0/0->q 1/1->q"
+        , "test Identity \"01\" -> \"01\""
+        ]
+  initRes <- writeStarterProjectTest projDir src
+  case initRes of
+    Left err -> return (Left ("project setup failed: " ++ err))
+    Right () -> do
+      ok <- testProject projDir
+      return (assertBool "a passing Mealy expected-output test is a verifiable check" ok)
+
+testProjectTrueFailureStillFails :: IO TestResult
+testProjectTrueFailureStillFails = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDir -> do
+  let projDir = baseDir </> "demo"
+      src = unlines
+        [ "alphabet A = a"
+        , "dfa D : A"
+        , "  start accept state q a->q"
+        , "assert rejects(D, \"a\")"
+        ]
+  initRes <- writeStarterProjectTest projDir src
+  case initRes of
+    Left err -> return (Left ("project setup failed: " ++ err))
+    Right () -> do
+      ok <- testProject projDir
+      return (assertBool "a real assertion mismatch must remain a failure" (not ok))
 
 testProjectTomlParsing :: IO TestResult
 testProjectTomlParsing = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDir -> do

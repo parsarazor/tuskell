@@ -176,6 +176,21 @@ my_automata/
     └── images/       # Graphviz .dot and .png diagrams
 ```
 
+**Using `tuskell test` in CI:** the summary counts files, not assertions. The command exits
+zero only if it finds at least one `.tsk` file and every file passes.
+
+| File result | Meaning |
+|---|---|
+| `PASS` | At least one `assert` or Mealy `test ... -> "output"` ran, all checks passed, and nothing timed out. |
+| `FAIL` | An assertion or expected output was wrong. |
+| `ERROR` | The file could not compile or run successfully. |
+| `INCONCLUSIVE` | A PDA or TM timed out, even if other checks passed. A timeout is **not** rejection. |
+| `UNVERIFIED` | No checks ran. Plain `test` and `run` show results but do not verify them. |
+
+For exploration, run a file directly: `tuskell tests/basic.tsk`. A timeout in a plain
+`test` or `run` then prints the result without failing the command. An assertion that
+times out still exits nonzero.
+
 ### C. Single `.tsk` File
 ```bash
 ./build/tuskell examples/ch1_times3.tsk --out ./out
