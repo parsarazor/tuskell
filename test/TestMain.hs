@@ -1,5 +1,6 @@
 module Main (main) where
 
+import AST
 import Automata
 import CFG
 import Decide
@@ -72,6 +73,10 @@ main = do
     , ("Semantic: inclusion direction and mixed-language closure", testMixedLanguages)
     , ("Automata: dfaEquivalent handles differing alphabets in both orders", testDFAEquivDiffAlpha)
     , ("Automata: productDFA handles differing alphabets without Map.! crash", testProductDiffAlpha)
+    , ("Automata: dfaSubset handles differing alphabets in both orders", testDFASubsetDiffAlpha)
+    , ("Automata: mealyEquivalent uses union inputs and replayable witnesses", testMealyEquivDiffAlpha)
+    , ("Lexer/Parser: PCP preserves exact unquoted digit lexemes", testPCPDigitLexemes)
+    , ("Parser: step limits are decoded with Int bounds checking", testLimitBounds)
     , ("Regex: dfaToRegex escapes metacharacters and round-trips", testRegexMetaEscape)
     , ("Regex: empty-set symbol '∅' parses and round-trips", testRegexEmptySet)
     , ("CFG/PDA: to_pda isolates terminals, nonterminals, and '$' sentinel", testCfgToPdaNoCollision)
@@ -83,6 +88,7 @@ main = do
     , ("TM: nondeterministic cross-branch cycle times out instead of rejecting", testNTMCrossBranchCycleTimeout)
     , ("TM: nondeterministic converging halting branches reject (no false timeout)", testNTMConvergingReject)
     , ("TM: nondeterministic profile counts merged branches accurately", testNTMProfileMergedBranch)
+    , ("TM: maximum step limit does not shrink the configuration budget", testNTMProfileMaxLimit)
     , ("TM: nondeterministic profile reports timeout if any branch does not halt", testNTMProfileIncompleteTimeout)
     , ("TM: nondeterministic timeout preserves tape and trace", testNTMTimeoutPreservesTrace)
     , ("TM: nondeterministic profile reports worst-case branch depth", testNTMProfileWorstCase)
@@ -224,6 +230,74 @@ testProductDiffAlpha = return $ do
   assertBool "intersection accepts \"aa\"" (dfaAccepts p "aa")
   assertBool "intersection rejects \"ab\"" (not (dfaAccepts p "ab"))
 
+testDFASubsetDiffAlpha :: IO TestResult
+testDFASubsetDiffAlpha = return $ do
+  let dA = DFA (S.singleton 'a') 0 (S.singleton 0) (M.singleton (0, 'a') 0) (M.singleton 0 "qa") Nothing
+      dAB = dA { dAlpha = S.fromList "ab", dTrans = M.insert (0, 'b') 0 (dTrans dA) }
+  assertEq "a* is a subset of (a|b)*" (Right ()) (dfaSubset dA dAB)
+  case dfaSubset dAB dA of
+    Right () -> Left "expected a subset counterexample"
+    Left witness -> do
+      assertEq "shortest witness" "b" witness
+      assertBool "left accepts" (dfaAccepts dAB witness)
+      assertBool "right rejects" (not (dfaAccepts dA witness))
+
+testMealyEquivDiffAlpha :: IO TestResult
+testMealyEquivDiffAlpha = return $ do
+  let names = M.singleton 0 "q0"
+      mA = Mealy (S.singleton 'a') (S.singleton 'x') 0 (M.singleton (0, 'a') ("x", 0)) names
+      mAB = mA { mInAlpha = S.fromList "ab", mTrans = M.insert (0, 'b') ("x", 0) (mTrans mA) }
+      mY = Mealy (S.singleton 'a') (S.singleton 'y') 0 (M.singleton (0, 'a') ("y", 0)) names
+      checkWitness label left right = case mealyEquivalent left right of
+        Right () -> Left (label ++ ": expected an inequivalence witness")
+        Left witness -> do
+          assertBool (label ++ ": witness must be non-empty") (not (null witness))
+          assertBool (label ++ ": replayed witness must expose different behavior")
+            (mealyRun left witness /= mealyRun right witness)
+  checkWitness "differing input alphabets forward" mA mAB
+  checkWitness "differing input alphabets reversed" mAB mA
+  checkWitness "different outputs forward" mA mY
+  checkWitness "different outputs reversed" mY mA
+
+testPCPDigitLexemes :: IO TestResult
+testPCPDigitLexemes = return $
+  case tokenize src >>= parseProgram of
+    Left err -> Left ("unexpected PCP parse error: " ++ err)
+    Right [DPCP _ _ tiles] ->
+      assertEq "unquoted digit tile lexemes must be preserved exactly" expected tiles
+    Right decls -> Left ("expected one PCP declaration, got " ++ show decls)
+  where
+    long = replicate 100 '9'
+    expected = [("01", "1"), ("01", "1"), (long, long)]
+    src = unlines
+      [ "pcp Digits"
+      , "  tile 01/1"
+      , "  tile \"01\"/\"1\""
+      , "  tile " ++ long ++ "/" ++ long
+      ]
+
+testLimitBounds :: IO TestResult
+testLimitBounds = return $ do
+  let maxText = show (maxBound :: Int)
+      overflowText = show (toInteger (maxBound :: Int) + 1)
+      source lim = unlines
+        [ "alphabet A = a"
+        , "dfa D : A"
+        , "  start accept q0 a->q0"
+        , "run D \"\" limit " ++ lim
+        ]
+      parseLimit lim = tokenize (source lim) >>= parseProgram
+  case parseLimit maxText of
+    Left err -> Left ("maxBound limit must parse: " ++ err)
+    Right decls ->
+      case [ n | DRun _ _ _ (Just n) <- decls ] of
+        [n] -> assertEq "maxBound limit round-trips" (maxBound :: Int) n
+        _   -> Left "expected one limited run declaration"
+  case parseLimit overflowText of
+    Left err -> assertBool "overflowing limit must mention supported Int range"
+      ("supported Int range" `isInfixOf` err)
+    Right _ -> Left "overflowing limit must be rejected"
+
 testRegexMetaEscape :: IO TestResult
 testRegexMetaEscape = return $ do
   let alpha = S.fromList "|a"
@@ -351,6 +425,14 @@ testNTMProfileMergedBranch = return $ do
       res = runTMProfile 50 tm "a"
   assertEq "merged-branch profile verdict" TMAccept (tmrVerdict res)
   assertEq "merged-branch worst-case depth" 5 (tmrSteps res)
+
+testNTMProfileMaxLimit :: IO TestResult
+testNTMProfileMaxLimit = return $ do
+  -- All branches accept, but profiling visits 65,535 nodes (above the 50,000 minimum).
+  let tm = TM S.empty 0 (S.singleton 15) S.empty
+             (M.fromList [ ((q, '_'), [TMTrans '_' dir (q+1) | dir <- [TMS, TMR]])
+                         | q <- [0..14] ]) M.empty
+  assertEq "profile at maxBound" TMAccept (tmrVerdict (runTMProfile maxBound tm ""))
 
 testNTMProfileIncompleteTimeout :: IO TestResult
 testNTMProfileIncompleteTimeout = return $ do

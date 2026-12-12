@@ -47,7 +47,7 @@ data Tok
   | TProfile
   | TLimit
   | TEps
-  | TInt Int
+  | TInt String
   | TWord String
   | TChar Char
   | TString String
@@ -159,7 +159,7 @@ tokenizeFile path = start 1
       | isWordChar c =
           let (w, rest) = span isWordChar (c : cs)
               tok = if length w > 1 && all isDigit w
-                      then TInt (read w)
+                      then TInt w
                       else keywordOrWord w
           in emit ln tok (length w) rest
       | otherwise =
