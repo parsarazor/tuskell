@@ -4,7 +4,11 @@ on:
   pull_request:
     paths:
       - .github/workflows/release.yml
-      - examples/ch1_times3.tsk
+      - app/**
+      - src/**
+      - test/**
+      - examples/**
+      - tuskell.cabal
   workflow_dispatch:
   push:
     tags: ['v[0-9]*']
@@ -25,8 +29,6 @@ jobs:
           - os: windows-2022
             target: windows-x86_64
     runs-on: ${{ matrix.os }}
-    env:
-      PACKAGE: tuskell-${{ matrix.target }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,18 +38,64 @@ jobs:
           ghc-version: '9.10'
           cabal-version: '3.12'
 
-      - name: Build and bundle examples
+      - name: Run the full regression suite
         shell: bash
         run: |
+          mkdir -p build/test-obj
+          ghc --make -Wall -Wno-unused-imports -Werror -isrc \
+            -outputdir build/test-obj test/TestMain.hs -o build/tuskell-test
+          ./build/tuskell-test
+
+      - name: Build and identify the preview
+        shell: bash
+        run: |
+          version=$(awk '/^version:/ {print $2}' tuskell.cabal | tr -d '\r')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Expected tag v$version for this revision"
+            exit 1
+          fi
+          PACKAGE="tuskell-v$version-${{ matrix.target }}"
+          echo "PACKAGE=$PACKAGE" >> "$GITHUB_ENV"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
           mkdir -p build/obj "$PACKAGE"
           ghc --make -O2 -Wall -Wno-unused-imports -Werror -isrc \
             -outputdir build/obj app/Main.hs -o "$PACKAGE/tuskell${{ runner.os == 'Windows' && '.exe' || '' }}"
-          cp -R README.md LICENSE examples "$PACKAGE/"
+          cp -R LICENSE examples "$PACKAGE/"
+          git rev-parse HEAD > "$PACKAGE/REVISION"
+          sed "s|](editors/|]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/editors/|g" README.md > "$PACKAGE/README.md"
 
-      - name: Smoke-test the bundled walkthrough
+      - name: Archive and extract Linux or macOS executable
+        if: runner.os != 'Windows'
+        run: |
+          tar -czf "$PACKAGE.tar.gz" "$PACKAGE"
+          mkdir "clean install"
+          tar -xzf "$PACKAGE.tar.gz" -C "clean install"
+      - name: Archive and extract Windows executable
+        if: runner.os == 'Windows'
+        run: |
+          Compress-Archive -Path $env:PACKAGE -DestinationPath "$env:PACKAGE.zip"
+          Expand-Archive -Path "$env:PACKAGE.zip" -DestinationPath "clean install"
+
+      - name: Verify the extracted CLI, projects and walkthrough
         shell: bash
         run: |
-          cd "$PACKAGE"
+          cd "clean install/$PACKAGE"
+          test "$(./tuskell --version | tr -d '\r')" = "tuskell $VERSION"
+          test "$(cat REVISION)" = "$GITHUB_SHA"
+          test -s LICENSE
+          grep -F "/blob/$GITHUB_SHA/editors/zed/README.md" README.md
+          ./tuskell new "sample project"
+          ./tuskell check "sample project"
+          ./tuskell run "sample project"
+          ./tuskell test "sample project"
+          test -s "sample project/out/images/EvenOnes.dot"
+          printf '\nassert accepts(EvenOnes, "1")\n' >> "sample project/tests/basic.tsk"
+          if ./tuskell test "sample project" > ../failure.txt 2>&1; then
+            echo "::error::Expected a failing assertion to return nonzero"
+            exit 1
+          fi
+          grep -F '[ASSERT FAIL]' ../failure.txt
           ./tuskell examples/ch1_times3.tsk --out ../out
           test -s ../out/times9_x5.log
           ./tuskell --out ../repl-out <<'EOF' | tee ../repl.txt
@@ -63,12 +111,26 @@ jobs:
           grep -F 'Times9Min("10") => "10"' ../repl.txt
           grep -F 'equiv(Times9Min, Times9) => EQUIVALENT' ../repl.txt
 
-      - name: Archive Linux or macOS executable
-        if: runner.os != 'Windows'
-        run: tar -czf "$PACKAGE.tar.gz" "$PACKAGE"
-      - name: Archive Windows executable
-        if: runner.os == 'Windows'
-        run: Compress-Archive -Path $env:PACKAGE -DestinationPath "$env:PACKAGE.zip"
+      - name: Verify watch recovers when a missing import appears
+        shell: bash
+        run: |
+          cd "clean install/$PACKAGE"
+          echo 'import "library.tsk"' > entry.tsk
+          ./tuskell watch entry.tsk > ../watch.log 2>&1 &
+          watcher=$!
+          trap 'kill "$watcher" 2>/dev/null || true' EXIT
+          wait_for_check() {
+            for attempt in {1..50}; do
+              if grep -F "check complete, $1" ../watch.log; then return; fi
+              sleep 0.2
+            done
+            cat ../watch.log
+            exit 1
+          }
+          wait_for_check "errors found"
+          echo 'alphabet Bin = 0 1' > library.tsk
+          wait_for_check "no errors"
+
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ env.PACKAGE }}
@@ -92,7 +154,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          assets=(tuskell-linux-x86_64.tar.gz tuskell-macos-arm64.tar.gz tuskell-windows-x86_64.zip)
+          assets=("tuskell-$GITHUB_REF_NAME-linux-x86_64.tar.gz"
+                  "tuskell-$GITHUB_REF_NAME-macos-arm64.tar.gz"
+                  "tuskell-$GITHUB_REF_NAME-windows-x86_64.zip")
           sha256sum "${assets[@]}" > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" "${assets[@]}" SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes \

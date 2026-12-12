@@ -35,13 +35,20 @@ flowchart LR
 
 ### Prebuilt binaries
 
-When available, download the matching archive from [GitHub Releases](https://github.com/parsarazor/tuskell/releases) and compare its SHA-256 digest with `SHA256SUMS`. Extract it and open a terminal in the extracted folder. No GHC installation is needed to run a binary.
+For the **v0.1.0 CLI preview**, download the matching archive and `SHA256SUMS` from [GitHub Releases](https://github.com/parsarazor/tuskell/releases) when available. Until then, [build from source](#build-from-source). No GHC installation is needed to run a binary.
 
 | Platform | Archive | Start the REPL |
 |---|---|---|
-| Linux x86-64 (Ubuntu 22.04 build) | `tuskell-linux-x86_64.tar.gz` | `./tuskell` |
-| macOS Apple Silicon | `tuskell-macos-arm64.tar.gz` | `./tuskell` |
-| Windows x86-64 | `tuskell-windows-x86_64.zip` | `.\tuskell.exe` |
+| Linux x86-64 (Ubuntu 22.04 build) | `tuskell-v0.1.0-linux-x86_64.tar.gz` | `./tuskell` |
+| macOS Apple Silicon | `tuskell-v0.1.0-macos-arm64.tar.gz` | `./tuskell` |
+| Windows x86-64 | `tuskell-v0.1.0-windows-x86_64.zip` | `.\tuskell.exe` |
+
+Before extracting, compare the archive's digest with its line in `SHA256SUMS`.
+Use `sha256sum <archive>` on Linux, `shasum -a 256 <archive>` on macOS,
+or `Get-FileHash <archive> -Algorithm SHA256` in PowerShell.
+Open a terminal in the extracted folder and check `./tuskell --version`
+(`.\tuskell.exe --version` on Windows). It should print `tuskell 0.1.0`.
+Include that output and the commit from `REVISION` in [bug reports](https://github.com/parsarazor/tuskell/issues).
 
 Graphviz is optional for PNGs. If your platform has no matching binary, build from source below.
 
