@@ -44,9 +44,12 @@ printable c
 
 formatAt :: Line -> String -> String
 formatAt (SourcePos path row col text) msg =
-  map printable path ++ ":" ++ show row ++ ":" ++ show col ++ ": " ++ map printable msg
-  ++ "\n  " ++ map excerpt text ++ "\n  " ++ map pad (take (col - 1) text) ++ "^"
+  sanitizeDisplay path ++ ":" ++ show row ++ ":" ++ show editorCol ++ ": " ++ sanitizeDisplay msg
+  ++ "\n  " ++ map excerpt text ++ "\n  " ++ map pad prefix ++ "^"
   where
+    -- VS Code columns count UTF-16 units; lexer offsets index Haskell Chars.
+    prefix = take (col - 1) text
+    editorCol = col + length (filter (> '\xffff') prefix)
     excerpt '\t' = '\t'
     excerpt c = printable c
     pad '\t' = '\t'

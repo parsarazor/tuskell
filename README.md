@@ -180,7 +180,8 @@ my_automata/
 ```
 `tuskell watch` re-runs the static checks whenever the file or anything in its
 transitive import closure changes, printing absolute `path:line:col` diagnostics
-bracketed by machine-readable begin/end markers. VS Code users can wire this
+bracketed by machine-readable begin/end markers. Diagnostic headers use
+one-based lines and UTF-16 columns to match VS Code. VS Code users can wire this
 into the Problems panel as a background task — no extension needed; see
 [`editors/tasks/`](editors/tasks/README.md).
 

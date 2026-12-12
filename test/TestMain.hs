@@ -738,6 +738,7 @@ testSourceLocations = bracket createUniqueTempDir removeDirectoryRecursive $ \di
     expectError "nested.tsk:1:1: Import error" missing
     expectError "<repl>:1:10: Lexer error" (tokenizeFile "<repl>" "\"a\\\"b\"   @")
     expectError "<repl>:2:3: Lexer error" (tokenizeFile "<repl>" "# comment\nε @")
+    expectError "<input>:1:12: Lexer error" (tokenize "run A \"\x1f600\" @")
     expectError "<input>:1:20: Syntax error" (tokenize "let X = // trailing\r\n" >>= parseProgram)
     expectError "<input>:2:11: Syntax error: empty CFG alternative" (tokenize "cfg G\n  S -> a |\n" >>= parseProgram)
     let joined = "ماشین\x200cحساب\x200d.tsk"
