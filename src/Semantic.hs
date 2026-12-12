@@ -333,6 +333,18 @@ checkDecl env (DProfile ln expr inputs _) =
   let (mTy, env1) = checkExpr env expr
   in foldl' (\e s -> checkInputChars ln mTy s e) env1 inputs
 
+isRegular, isContextFree, isRecognizer :: StaticType -> Bool
+isRegular TDFA_T{} = True
+isRegular TNFA_T{} = True
+isRegular _ = False
+
+isContextFree TCFG_T{} = True
+isContextFree TPDA_T{} = True
+isContextFree _ = False
+
+isRecognizer TTM_T{} = True
+isRecognizer t = isRegular t || isContextFree t
+
 checkEquivTypes :: Line -> StaticType -> StaticType -> SemEnv -> SemEnv
 checkEquivTypes ln t1 t2 env = case (t1, t2) of
   (TDFA_T a1, TDFA_T a2) -> checkSameAlpha a1 a2
@@ -343,19 +355,16 @@ checkEquivTypes ln t1 t2 env = case (t1, t2) of
     | i1 /= i2 || o1 /= o2 ->
         addDiag ln DError ("Mealy alphabet mismatch in equiv(): (" ++ i1 ++ "->" ++ o1 ++ ") vs (" ++ i2 ++ "->" ++ o2 ++ ")") env
     | otherwise -> env
-  (TCFG_T _, _) -> undecCFG
-  (_, TCFG_T _) -> undecCFG
-  (TPDA_T _, _) -> undecCFG
-  (_, TPDA_T _) -> undecCFG
-  (TTM_T _, _)  -> undecTM
-  (_, TTM_T _)  -> undecTM
+  (TTM_T _, _) | isRecognizer t2 -> undecTM
+  (_, TTM_T _) | isRecognizer t1 -> undecTM
+  _ | isRecognizer t1 && isRecognizer t2 -> undecCFG
   _ -> addDiag ln DError ("Type mismatch in equiv(): cannot compare " ++ typeLabel t1 ++ " with " ++ typeLabel t2) env
   where
     checkSameAlpha a1 a2
       | a1 /= a2  = addDiag ln DError ("Alphabet mismatch in equiv(): '" ++ a1 ++ "' vs '" ++ a2 ++ "'") env
       | otherwise = env
     undecCFG = addDiag ln DError
-      "Undecidable operation (Sipser Theorem 5.13): EQ_CFG / EQ_PDA is undecidable; no compiler can decide equivalence of Context-Free languages" env
+      "Undecidable operation: CFG/PDA equivalence is undecidable in general, even against a regular language (CFG universality)" env
     undecTM = addDiag ln DError
       "Undecidable operation (Sipser Theorem 5.4 / Rice's Theorem): EQ_TM is undecidable for Turing Machines" env
 
@@ -379,19 +388,17 @@ checkSubsetTypes ln t1 t2 env = case (t1, t2) of
   (TDFA_T a1, TNFA_T a2) -> sameA a1 a2
   (TNFA_T a1, TDFA_T a2) -> sameA a1 a2
   (TNFA_T a1, TNFA_T a2) -> sameA a1 a2
-  (TCFG_T _, _) -> undec
-  (_, TCFG_T _) -> undec
-  (TPDA_T _, _) -> undec
-  (_, TPDA_T _) -> undec
-  (TTM_T _, _)  -> undec
-  (_, TTM_T _)  -> undec
+  _ | isContextFree t1 && isRegular t2 ->
+        addDiag ln DError
+          "Not implemented: subset(CFG/PDA, DFA/NFA) is decidable. Intersect the context-free language with the complement of the regular language and check emptiness." env
+    | isRecognizer t1 && isRecognizer t2 ->
+        addDiag ln DError
+          ("Undecidable operation: subset(" ++ typeLabel t1 ++ ", " ++ typeLabel t2 ++ ") is undecidable in general") env
   _ -> addDiag ln DError ("Type error: subset() requires regular automata, got " ++ typeLabel t1 ++ " and " ++ typeLabel t2) env
   where
     sameA a1 a2
       | a1 /= a2  = addDiag ln DError ("Alphabet mismatch in subset(): '" ++ a1 ++ "' vs '" ++ a2 ++ "'") env
       | otherwise = env
-    undec = addDiag ln DError
-      "Undecidable operation (Sipser Ch. 5): Language inclusion (subset) is undecidable for CFGs, PDAs, and Turing Machines" env
 
 checkInputChars :: Line -> Maybe StaticType -> String -> SemEnv -> SemEnv
 checkInputChars _ Nothing _ env = env
@@ -636,10 +643,11 @@ checkBinarySetOp ln opName e1 e2 env =
          (TDFA_T a1, TNFA_T a2) -> sameA a1 a2 env2
          (TNFA_T a1, TDFA_T a2) -> sameA a1 a2 env2
          (TNFA_T a1, TNFA_T a2) -> sameA a1 a2 env2
-         (TCFG_T _, _) | opName == "&" -> cflClosureErr env2
-         (_, TCFG_T _) | opName == "&" -> cflClosureErr env2
-         (TPDA_T _, _) | opName == "&" -> cflClosureErr env2
-         (_, TPDA_T _) | opName == "&" -> cflClosureErr env2
+         _ | isContextFree t1 && isContextFree t2 && opName == "&" -> cflClosureErr env2
+           | (isContextFree t1 && isRegular t2) || (isRegular t1 && isContextFree t2) ->
+               (Nothing, addDiag ln DError ("Not implemented: '" ++ opName ++ "' between a context-free and a regular language is context-free") env2)
+           | isContextFree t1 && isContextFree t2 ->
+               (Nothing, addDiag ln DError "Not implemented: context-free languages are closed under union" env2)
          (TMealy_T _ _, _) -> mealyErr env2
          (_, TMealy_T _ _) -> mealyErr env2
          _ -> (Nothing, addDiag ln DError ("Type error: operator '" ++ opName ++ "' requires DFA/NFA, got " ++ typeLabel t1 ++ " and " ++ typeLabel t2) env2)
