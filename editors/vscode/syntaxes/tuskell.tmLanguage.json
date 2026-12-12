@@ -1,0 +1,136 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Tuskell",
+  "scopeName": "source.tuskell",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#import" },
+    { "include": "#strings" },
+    { "include": "#chars" },
+    { "include": "#declarations" },
+    { "include": "#keywords" },
+    { "include": "#builtins" },
+    { "include": "#constants" },
+    { "include": "#numbers" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.tuskell",
+          "match": "//.*$"
+        },
+        {
+          "name": "comment.line.number-sign.tuskell",
+          "match": "#.*$"
+        }
+      ]
+    },
+    "import": {
+      "name": "meta.import.tuskell",
+      "begin": "\\b(import)\\b(?=\\s*\")",
+      "beginCaptures": {
+        "1": { "name": "keyword.control.import.tuskell" }
+      },
+      "end": "(?=\\n)|(?<=\")",
+      "patterns": [
+        {
+          "name": "string.quoted.double.import-path.tuskell",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape.tuskell",
+              "match": "\\\\(n|t|\"|\\\\|.)"
+            }
+          ]
+        },
+        { "include": "#comments" }
+      ]
+    },
+    "strings": {
+      "name": "string.quoted.double.tuskell",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.tuskell",
+          "match": "\\\\(n|t|\"|\\\\|.)"
+        }
+      ]
+    },
+    "chars": {
+      "name": "string.quoted.single.tuskell",
+      "match": "'(?:\\\\(?:n|t|\\\\|'|.)|[^'\\\\])'"
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(alphabet|dfa|nfa|mealy|cfg|pda|tm|pcp|sat)\\s+([A-Za-z_$][A-Za-z0-9_$]*)",
+          "captures": {
+            "1": { "name": "storage.type.tuskell" },
+            "2": { "name": "entity.name.type.tuskell" }
+          }
+        },
+        {
+          "match": "\\b(let)\\s+([A-Za-z_$][A-Za-z0-9_$]*)",
+          "captures": {
+            "1": { "name": "keyword.control.tuskell" },
+            "2": { "name": "variable.other.definition.tuskell" }
+          }
+        },
+        {
+          "match": "\\b(regex)\\b",
+          "captures": {
+            "1": { "name": "storage.type.tuskell" }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.tuskell",
+          "match": "\\b(start|accept|reject|state|tile|clause|test|run|assert|draw|trace|to|solve|reduce|profile|limit)\\b"
+        }
+      ]
+    },
+    "builtins": {
+      "patterns": [
+        {
+          "name": "support.function.tuskell",
+          "match": "\\b(equiv|empty|nonempty|subset|infinite|cnf|determinize|minimize|to_regex|to_pda)\\b"
+        }
+      ]
+    },
+    "constants": {
+      "patterns": [
+        {
+          "name": "constant.language.tuskell",
+          "match": "\\beps\\b|ε"
+        },
+        {
+          "name": "constant.character.blank.tuskell",
+          "match": "(?<![A-Za-z0-9_$])_(?![A-Za-z0-9_$])"
+        }
+      ]
+    },
+    "numbers": {
+      "name": "constant.numeric.tuskell",
+      "match": "\\b[0-9]+\\b"
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.composition.tuskell",
+          "match": ">>|->"
+        },
+        {
+          "name": "keyword.operator.tuskell",
+          "match": "[!&|/:=.*]"
+        }
+      ]
+    }
+  }
+}
