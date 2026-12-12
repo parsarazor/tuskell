@@ -68,6 +68,7 @@ main = do
     , ("Semantic: TM input alphabet rejects blank '_'", testTMBlankAlphaError)
     , ("Semantic: state cannot be both accept and reject", testAcceptAndRejectError)
     , ("Semantic: run/trace on PCP and SAT fail at compile time", testRunTracePcpSatError)
+    , ("Semantic: inclusion direction and mixed-language closure", testMixedLanguages)
     , ("Automata: dfaEquivalent handles differing alphabets in both orders", testDFAEquivDiffAlpha)
     , ("Automata: productDFA handles differing alphabets without Map.! crash", testProductDiffAlpha)
     , ("Regex: dfaToRegex escapes metacharacters and round-trips", testRegexMetaEscape)
@@ -97,6 +98,41 @@ main = do
     , ("Project: import resolves definitions, deduplicates diamonds, skips side effects, detects cycles", testImportsAndCycles)
     , ("REPL: persistent multi-step state, redefinition, and error recovery", testReplSession)
     ]
+
+testMixedLanguages :: IO TestResult
+testMixedLanguages = return $ do
+  mapM_ checkPair [(g, d) | g <- ["G", "P"], d <- ["D", "N"]]
+  check "assert subset(G, P)" "Undecidable operation"
+  check "let Both = G & P" "Closure error"
+  check "let EitherLang = G | P" "Not implemented"
+  check "assert equiv(G, D)" "Undecidable operation"
+  check "assert subset(G, M)" "Type error"
+  check "assert equiv(M, G)" "Type mismatch"
+  ds <- checkSource (defs ++ "assert subset(N, D)\n")
+  assertBool "regular inclusion should remain supported" (not (hasErrors ds))
+  where
+    defs = unlines
+      [ "alphabet AB = a b"
+      , "dfa D : AB"
+      , "  start accept state q a->q b->q"
+      , "nfa N : AB"
+      , "  start accept state q a->q b->q"
+      , "cfg G : AB"
+      , "  S -> a S b | eps"
+      , "let P = to_pda(G)"
+      , "mealy M : AB -> AB"
+      , "  start state q a/a->q b/b->q"
+      ]
+    checkPair (g, d) = do
+      check ("assert subset(" ++ g ++ ", " ++ d ++ ")") "is decidable"
+      check ("assert subset(" ++ d ++ ", " ++ g ++ ")") "Undecidable operation"
+      check ("let Both = " ++ g ++ " & " ++ d) "Not implemented"
+      check ("let Both = " ++ d ++ " & " ++ g) "Not implemented"
+    check stmt msg = do
+      ds <- checkSource (defs ++ stmt ++ "\n")
+      case filter ((== DError) . diagLevel) ds of
+        [d] | msg `isInfixOf` diagMsg d -> Right ()
+        _ -> Left (stmt ++ ": expected " ++ msg ++ ", got " ++ show ds)
 
 testCFGAlphaError :: IO TestResult
 testCFGAlphaError = return $ case checkSource src of
