@@ -8,6 +8,8 @@ on:
       - src/**
       - test/**
       - examples/**
+      - README.md
+      - LICENSE
       - tuskell.cabal
   workflow_dispatch:
   push:
@@ -69,12 +71,15 @@ jobs:
         if: runner.os != 'Windows'
         run: |
           tar -czf "$PACKAGE.tar.gz" "$PACKAGE"
+          shasum -a 256 "$PACKAGE.tar.gz" > "$PACKAGE.sha256"
           mkdir "clean install"
           tar -xzf "$PACKAGE.tar.gz" -C "clean install"
       - name: Archive and extract Windows executable
         if: runner.os == 'Windows'
         run: |
           Compress-Archive -Path $env:PACKAGE -DestinationPath "$env:PACKAGE.zip"
+          $hash = (Get-FileHash "$env:PACKAGE.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $env:PACKAGE.zip" | Set-Content "$env:PACKAGE.sha256" -Encoding ascii
           Expand-Archive -Path "$env:PACKAGE.zip" -DestinationPath "clean install"
 
       - name: Verify the extracted CLI, projects and walkthrough
@@ -84,7 +89,9 @@ jobs:
           test "$(./tuskell --version | tr -d '\r')" = "tuskell $VERSION"
           test "$(cat REVISION)" = "$GITHUB_SHA"
           test -s LICENSE
-          grep -F "/blob/$GITHUB_SHA/editors/zed/README.md" README.md
+          for editor in zed vscode tasks; do
+            grep -F "/blob/$GITHUB_SHA/editors/$editor/README.md" README.md
+          done
           ./tuskell new "sample project"
           ./tuskell check "sample project"
           ./tuskell run "sample project"
@@ -98,6 +105,14 @@ jobs:
           grep -F '[ASSERT FAIL]' ../failure.txt
           ./tuskell examples/ch1_times3.tsk --out ../out
           test -s ../out/times9_x5.log
+          for example in ch2_cfg_pda ch3_turing_and_complexity sipser_full_tour; do
+            ./tuskell "examples/$example.tsk" --out "../$example"
+          done
+          if ./tuskell examples/ch5_ch7_undecidability_errors.tsk --check-only > ../negative.txt 2>&1; then
+            echo "::error::Expected static checks to reject undecidable operations"
+            exit 1
+          fi
+          grep -F 'EQ_TM is undecidable' ../negative.txt
           ./tuskell --out ../repl-out <<'EOF' | tee ../repl.txt
           import "examples/ch1_times3.tsk"
           assert equiv(Times9Min, Times3)
@@ -137,6 +152,7 @@ jobs:
           path: |
             ${{ env.PACKAGE }}.tar.gz
             ${{ env.PACKAGE }}.zip
+            ${{ env.PACKAGE }}.sha256
           if-no-files-found: error
 
   draft:
@@ -157,7 +173,8 @@ jobs:
           assets=("tuskell-$GITHUB_REF_NAME-linux-x86_64.tar.gz"
                   "tuskell-$GITHUB_REF_NAME-macos-arm64.tar.gz"
                   "tuskell-$GITHUB_REF_NAME-windows-x86_64.zip")
-          sha256sum "${assets[@]}" > SHA256SUMS
+          cat tuskell-*.sha256 | tr -d '\r' | sort > SHA256SUMS
+          sha256sum "${assets[@]}" | sort | diff -u SHA256SUMS -
           gh release create "$GITHUB_REF_NAME" "${assets[@]}" SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes \
             --title "Tuskell $GITHUB_REF_NAME"
