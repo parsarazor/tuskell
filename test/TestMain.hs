@@ -12,6 +12,7 @@ import Regex
 import Repl
 import Semantic
 import TM
+import Watch (importPathsInSource, scanImports)
 import Control.Exception (IOException, bracket, try)
 import Control.Monad (unless)
 import Data.List (isInfixOf)
@@ -19,9 +20,9 @@ import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import GHC.IO.Encoding (setFileSystemEncoding, setLocaleEncoding, utf8)
 import System.CPUTime (getCPUTime)
-import System.Directory (createDirectory, createDirectoryLink, createFileLink, doesFileExist, getTemporaryDirectory, removeDirectoryRecursive)
+import System.Directory (canonicalizePath, createDirectory, createDirectoryLink, createFileLink, doesFileExist, getTemporaryDirectory, removeDirectoryRecursive)
 import System.Exit (exitFailure, exitSuccess)
-import System.FilePath ((</>))
+import System.FilePath (takeDirectory, (</>))
 import System.IO (hPutStrLn, stderr)
 
 type TestResult = Either String ()
@@ -98,6 +99,8 @@ main = do
     , ("Project: import resolves definitions, deduplicates diamonds, skips side effects, detects cycles", testImportsAndCycles)
     , ("Diagnostics: point to source tokens across nested imports", testSourceLocations)
     , ("REPL: persistent multi-step state, redefinition, and error recovery", testReplSession)
+    , ("Watch: textual import scan ignores comments and partial edits", testImportScanTextual)
+    , ("Watch: scanImports follows transitive imports and tracks missing files", testScanImportsClosure)
     ]
 
 testMixedLanguages :: IO TestResult
@@ -822,3 +825,38 @@ testImportsAndCycles = bracket createUniqueTempDir removeDirectoryRecursive $ \b
     case missRes of
       Left err -> assertBool "missing import mentions file not found" ("not found" `isInfixOf` err)
       Right _  -> Left "missing import file must be rejected"
+
+testImportScanTextual :: IO TestResult
+testImportScanTextual = return $ do
+  let src = unlines
+        [ "import \"real.tsk\""
+        , "// import \"commented.tsk\""
+        , "# import \"also_commented.tsk\""
+        , "  import \"indented.tsk\""
+        , "import \"unterminated.tsk"
+        , "ximport \"not_import.tsk\""
+        , "alphabet Bin = 0 1"
+        ]
+      found = importPathsInSource src
+  assertBool ("unexpected scan result: " ++ show found)
+    (found == ["real.tsk", "indented.tsk"])
+
+testScanImportsClosure :: IO TestResult
+testScanImportsClosure = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDir -> do
+  let mainF = baseDir </> "main.tsk"
+      libF  = baseDir </> "lib.tsk"
+      deepF = baseDir </> "deep.tsk"
+  writeFile libF "import \"deep.tsk\"\nalphabet Bin = 0 1\n"
+  writeFile deepF "dfa D : Bin\n  start accept state q0 0->q0\n"
+  writeFile mainF "import \"lib.tsk\"\nimport \"missing.tsk\"\n"
+  scanned <- scanImports mainF
+  canonMain <- canonicalizePath mainF
+  canonLib  <- canonicalizePath libF
+  canonDeep <- canonicalizePath deepF
+  let canonMissing = takeDirectory canonMain </> "missing.tsk"
+  return $ do
+    assertBool ("entry tracked: " ++ show scanned) (S.member canonMain scanned)
+    assertBool "direct import tracked" (S.member canonLib scanned)
+    assertBool "transitive import tracked" (S.member canonDeep scanned)
+    assertBool "missing import tracked for recovery" (S.member canonMissing scanned)
+    assertBool "unrelated file not tracked" (not (S.member (takeDirectory canonMain </> "unrelated.tsk") scanned))
