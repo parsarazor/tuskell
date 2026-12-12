@@ -1,6 +1,7 @@
 module AST
   ( Line(..)
   , formatAt
+  , sanitizeDisplay
   , AutoKind(..)
   , MoveDir(..)
   , Program
@@ -28,17 +29,27 @@ data Line = SourcePos
 instance Show Line where
   show = show . sourceRow
 
+-- | Replace terminal-control, line-break and bidi-override characters with
+-- '?' so a string (e.g. a file path) is safe to print inside diagnostics.
+sanitizeDisplay :: String -> String
+sanitizeDisplay = map printable
+
+-- Block terminal controls, line breaks and bidi overrides, not script joiners.
+printable :: Char -> Char
+printable c
+  | isControl c || c `elem` "\x061c\x200e\x200f" = '?'
+  | c >= '\x2028' && c <= '\x202e' = '?'
+  | c >= '\x2066' && c <= '\x2069' = '?'
+  | otherwise = c
+
 formatAt :: Line -> String -> String
 formatAt (SourcePos path row col text) msg =
-  map printable path ++ ":" ++ show row ++ ":" ++ show col ++ ": " ++ map printable msg
-  ++ "\n  " ++ map excerpt text ++ "\n  " ++ map pad (take (col - 1) text) ++ "^"
+  sanitizeDisplay path ++ ":" ++ show row ++ ":" ++ show editorCol ++ ": " ++ sanitizeDisplay msg
+  ++ "\n  " ++ map excerpt text ++ "\n  " ++ map pad prefix ++ "^"
   where
-    -- Block terminal controls, line breaks and bidi overrides, not script joiners.
-    printable c
-      | isControl c || c `elem` "\x061c\x200e\x200f" = '?'
-      | c >= '\x2028' && c <= '\x202e' = '?'
-      | c >= '\x2066' && c <= '\x2069' = '?'
-      | otherwise = c
+    -- VS Code columns count UTF-16 units; lexer offsets index Haskell Chars.
+    prefix = take (col - 1) text
+    editorCol = col + length (filter (> '\xffff') prefix)
     excerpt '\t' = '\t'
     excerpt c = printable c
     pad '\t' = '\t'

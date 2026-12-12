@@ -13,13 +13,14 @@ import Repl
 import Semantic
 import TM
 import Control.Exception (IOException, bracket, try)
+import Data.IORef (modifyIORef', newIORef, readIORef)
 import Control.Monad (unless)
-import Data.List (isInfixOf)
+import Data.List (isInfixOf, isSuffixOf)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import GHC.IO.Encoding (setFileSystemEncoding, setLocaleEncoding, utf8)
 import System.CPUTime (getCPUTime)
-import System.Directory (createDirectory, createDirectoryLink, createFileLink, doesFileExist, getTemporaryDirectory, removeDirectoryRecursive)
+import System.Directory (canonicalizePath, createDirectory, createDirectoryLink, createFileLink, doesFileExist, getTemporaryDirectory, removeDirectoryRecursive)
 import System.Exit (exitFailure, exitSuccess)
 import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr)
@@ -98,6 +99,7 @@ main = do
     , ("Project: import resolves definitions, deduplicates diamonds, skips side effects, detects cycles", testImportsAndCycles)
     , ("Diagnostics: point to source tokens across nested imports", testSourceLocations)
     , ("REPL: persistent multi-step state, redefinition, and error recovery", testReplSession)
+    , ("Watch: observer tracks real transitive deps incl missing, no-whitespace and escaped imports", testWatchObserverDeps)
     ]
 
 testMixedLanguages :: IO TestResult
@@ -736,6 +738,7 @@ testSourceLocations = bracket createUniqueTempDir removeDirectoryRecursive $ \di
     expectError "nested.tsk:1:1: Import error" missing
     expectError "<repl>:1:10: Lexer error" (tokenizeFile "<repl>" "\"a\\\"b\"   @")
     expectError "<repl>:2:3: Lexer error" (tokenizeFile "<repl>" "# comment\nε @")
+    expectError "<input>:1:12: Lexer error" (tokenize "run A \"\x1f600\" @")
     expectError "<input>:1:20: Syntax error" (tokenize "let X = // trailing\r\n" >>= parseProgram)
     expectError "<input>:2:11: Syntax error: empty CFG alternative" (tokenize "cfg G\n  S -> a |\n" >>= parseProgram)
     let joined = "ماشین\x200cحساب\x200d.tsk"
@@ -822,3 +825,51 @@ testImportsAndCycles = bracket createUniqueTempDir removeDirectoryRecursive $ \b
     case missRes of
       Left err -> assertBool "missing import mentions file not found" ("not found" `isInfixOf` err)
       Right _  -> Left "missing import file must be rejected"
+
+testWatchObserverDeps :: IO TestResult
+testWatchObserverDeps = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDir -> do
+  let mainF = baseDir </> "main.tsk"
+      subD  = baseDir </> "sub dir"
+      libF  = subD </> "lib.tsk"
+      escF  = baseDir </> "esc name.tsk"
+      deepF = baseDir </> "deep.tsk"
+      missF = baseDir </> "missing.tsk"
+      outD  = baseDir </> "out"
+  createDirectory subD
+  writeFile deepF "alphabet Bin = 0 1\ndfa D : Bin\n  start accept state q0 0->q0 1->q1\n  state q1 0->q1 1->q0\n"
+  writeFile libF "import\"../deep.tsk\"\n"
+  writeFile escF "alphabet A2 = a\n"
+  -- main imports: a spaced path, an escaped-space path, and a missing file
+  writeFile mainF $ unlines
+    [ "import \"sub dir/lib.tsk\""
+    , "import\"esc\\ name.tsk\""
+    , "import \"missing.tsk\""
+    ]
+  observedRef <- newIORef []
+  let observe p = modifyIORef' observedRef (p :)
+  okBefore <- compileAndRunFileWithObserver observe mainF (flatOutputPaths outD) False False True
+  observed <- readIORef observedRef
+  canonLib  <- canonicalizePath libF
+  canonEsc  <- canonicalizePath escF
+  canonDeep <- canonicalizePath deepF
+  canonObserved <- fmap concat $ mapM (\p -> do
+    e <- doesFileExist p
+    if e then do
+      r <- try (canonicalizePath p) :: IO (Either IOException FilePath)
+      return (either (const []) (:[]) r)
+    else return []) observed
+  -- recovery: create the missing file and re-check with a fresh observer
+  writeFile missF "alphabet A3 = b\n"
+  observed2Ref <- newIORef []
+  okAfter <- compileAndRunFileWithObserver (modifyIORef' observed2Ref . (:)) mainF (flatOutputPaths outD) False False True
+  observed2 <- readIORef observed2Ref
+  return $ do
+    assertBool "check fails while import missing" (not okBefore)
+    assertBool ("exactly one observation per import edge (4 expected): " ++ show observed)
+      (length observed == 4)
+    assertBool ("spaced-path import observed: " ++ show observed) (canonLib `elem` canonObserved)
+    assertBool "escaped-space import observed" (canonEsc `elem` canonObserved)
+    assertBool "transitive no-whitespace import observed" (canonDeep `elem` canonObserved)
+    assertBool "missing import observed for recovery" (any ("missing.tsk" `isSuffixOf`) observed)
+    assertBool "check succeeds after missing file created" okAfter
+    assertBool "recheck observes all four imports" (length observed2 == 4)

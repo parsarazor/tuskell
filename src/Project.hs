@@ -5,6 +5,8 @@ module Project
   , resolveImports
   , resolveImportsFromDir
   , compileAndRunFile
+  , compileAndRunFileWithObserver
+  , ImportObserver
   , runProject
   , testProject
   ) where
@@ -206,20 +208,27 @@ isDefinitionDecl DSAT{}      = True
 isDefinitionDecl DLet{}      = True
 isDefinitionDecl _           = False
 
+-- | Callback invoked with the resolved path of every import target before
+-- its existence is checked or it is read, including paths of missing files.
+type ImportObserver = FilePath -> IO ()
+
 resolveImports :: FilePath -> Program -> IO (Either String Program)
-resolveImports srcPath decls = do
+resolveImports = resolveImportsObserved (const (return ()))
+
+resolveImportsObserved :: ImportObserver -> FilePath -> Program -> IO (Either String Program)
+resolveImportsObserved observe srcPath decls = do
   canonRes <- try (canonicalizePath srcPath) :: IO (Either IOException FilePath)
   let canon = either (const srcPath) id canonRes
-  fmap fst <$> resolveDecls True (takeDirectory canon) [canon] (S.singleton canon) decls
+  fmap fst <$> resolveDecls observe True (takeDirectory canon) [canon] (S.singleton canon) decls
 
 resolveImportsFromDir :: FilePath -> Program -> IO (Either String Program)
 resolveImportsFromDir baseDir decls = do
   canonRes <- try (canonicalizePath baseDir) :: IO (Either IOException FilePath)
   let dir = either (const baseDir) id canonRes
-  fmap fst <$> resolveDecls True dir [] S.empty decls
+  fmap fst <$> resolveDecls (const (return ())) True dir [] S.empty decls
 
-resolveDecls :: Bool -> FilePath -> [FilePath] -> S.Set FilePath -> Program -> IO (Either String (Program, S.Set FilePath))
-resolveDecls keepAll baseDir stack loaded decls = go loaded [] decls
+resolveDecls :: ImportObserver -> Bool -> FilePath -> [FilePath] -> S.Set FilePath -> Program -> IO (Either String (Program, S.Set FilePath))
+resolveDecls observe keepAll baseDir stack loaded decls = go loaded [] decls
   where
     go seen acc [] = return (Right (reverse acc, seen))
     go seen acc (DImport ln relPath : rest)
@@ -227,6 +236,7 @@ resolveDecls keepAll baseDir stack loaded decls = go loaded [] decls
           return (Left (formatAt ln "Import error: empty import path"))
       | otherwise = do
           let target = if isAbsolute relPath then relPath else baseDir </> relPath
+          observe target
           exists <- doesFileExist target
           if not exists
             then return (Left (formatAt ln ("Import error: file not found '" ++ relPath ++ "'")))
@@ -248,7 +258,7 @@ resolveDecls keepAll baseDir stack loaded decls = go loaded [] decls
                         Right src -> case tokenizeFile canon src >>= parseProgram of
                           Left err -> return (Left err)
                           Right importedAst -> do
-                            subRes <- resolveDecls False (takeDirectory canon) (canon : stack) (S.insert canon seen) importedAst
+                            subRes <- resolveDecls observe False (takeDirectory canon) (canon : stack) (S.insert canon seen) importedAst
                             case subRes of
                               Left err -> return (Left err)
                               Right (importedDecls, seen') ->
@@ -258,14 +268,17 @@ resolveDecls keepAll baseDir stack loaded decls = go loaded [] decls
       | otherwise                     = go seen acc rest
 
 compileAndRunFile :: FilePath -> OutputPaths -> Bool -> Bool -> Bool -> IO Bool
-compileAndRunFile srcPath outPaths dumpTokens dumpAST checkOnly = do
+compileAndRunFile = compileAndRunFileWithObserver (const (return ()))
+
+compileAndRunFileWithObserver :: ImportObserver -> FilePath -> OutputPaths -> Bool -> Bool -> Bool -> IO Bool
+compileAndRunFileWithObserver observe srcPath outPaths dumpTokens dumpAST checkOnly = do
   srcRes <- try (do s <- readFile srcPath; _ <- evaluate (length s); return s) :: IO (Either IOException String)
   case srcRes of
     Left ex -> do
-      hPutStrLn stderr ("I/O error reading '" ++ srcPath ++ "': " ++ show ex)
+      hPutStrLn stderr (formatAt (SourcePos srcPath 1 1 "") ("I/O error reading file: " ++ sanitizeDisplay (show ex)))
       return False
     Right src -> do
-      putStrLn $ "=== Tuskell Compiler: " ++ srcPath ++ " ==="
+      putStrLn $ "=== Tuskell Compiler: " ++ sanitizeDisplay srcPath ++ " ==="
       case tokenizeFile srcPath src of
         Left err -> hPutStrLn stderr err >> return False
         Right tokens -> do
@@ -278,7 +291,7 @@ compileAndRunFile srcPath outPaths dumpTokens dumpAST checkOnly = do
               when dumpAST $ do
                 putStrLn "--- AST ---"
                 mapM_ print rawAst
-              impRes <- resolveImports srcPath rawAst
+              impRes <- resolveImportsObserved observe srcPath rawAst
               case impRes of
                 Left err -> hPutStrLn stderr err >> return False
                 Right ast -> do

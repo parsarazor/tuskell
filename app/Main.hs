@@ -3,6 +3,7 @@ module Main (main) where
 import Eval (flatOutputPaths, projectOutputPaths)
 import Project
 import Repl
+import Watch (watchFile)
 import GHC.IO.Encoding (setLocaleEncoding, utf8)
 import System.Environment (getArgs)
 import System.Exit (exitFailure, exitSuccess)
@@ -15,6 +16,7 @@ data Command
   | CmdRun FilePath
   | CmdCheck FilePath
   | CmdTest FilePath
+  | CmdWatch FilePath
   | CmdFile FilePath FilePath Bool Bool Bool
 
 parseCommand :: [String] -> Either String Command
@@ -34,6 +36,9 @@ parseCommand ("check" : _) = Left "Too many arguments for 'tuskell check'. Usage
 parseCommand ("test" : []) = Right (CmdTest ".")
 parseCommand ("test" : [dir]) = Right (CmdTest dir)
 parseCommand ("test" : _) = Left "Too many arguments for 'tuskell test'. Usage: tuskell test [project-dir]"
+parseCommand ("watch" : [file]) = Right (CmdWatch file)
+parseCommand ("watch" : []) = Left "Usage: tuskell watch <file.tsk>"
+parseCommand ("watch" : _) = Left "Too many arguments for 'tuskell watch'. Usage: tuskell watch <file.tsk>"
 parseCommand args = parseFileOpts Nothing "out" False False False args
 
 parseReplOpts :: FilePath -> [String] -> Either String Command
@@ -82,6 +87,7 @@ usageText = unlines
   , "  tuskell run [project-dir]       Run src/main.tsk with separated out/logs/ and out/images/"
   , "  tuskell check [project-dir]     Run static & undecidability checks on src/main.tsk"
   , "  tuskell test [project-dir]      Run all .tsk files in tests/"
+  , "  tuskell watch <file.tsk>        Re-run static checks on a file and its imports when they change (never executes)"
   , ""
   , "Options (single-file / REPL mode):"
   , "  --out <dir>       Output directory (default: out)"
@@ -115,6 +121,7 @@ main = do
     CmdTest dir -> do
       ok <- testProject dir
       if ok then exitSuccess else exitFailure
+    CmdWatch file -> watchFile file
     CmdFile srcPath outDir dumpTok dumpAst chkOnly -> do
       ok <- compileAndRunFile srcPath (flatOutputPaths outDir) dumpTok dumpAst chkOnly
       if ok then exitSuccess else exitFailure

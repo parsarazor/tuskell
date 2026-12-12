@@ -1,0 +1,37 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "tuskell: watch current file",
+      "type": "process",
+      "command": "tuskell",
+      "args": [
+        "watch",
+        "${file}"
+      ],
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "tuskell",
+        "fileLocation": "absolute",
+        "pattern": {
+          "regexp": "^((?:[a-zA-Z]:[\\\\/]|\\\\\\\\|/).+?):(\\d+):(\\d+): (?:\\[([EW])(?:RROR|ARN)\\]\\s*)?(.*)$",
+          "file": 1,
+          "line": 2,
+          "column": 3,
+          "severity": 4,
+          "message": 5
+        },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "^>>> tuskell watch: checking",
+          "endsPattern": "^<<< tuskell watch: check complete"
+        }
+      },
+      "presentation": {
+        "reveal": "never",
+        "panel": "dedicated",
+        "clear": false
+      }
+    }
+  ]
+}
