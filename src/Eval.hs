@@ -43,15 +43,21 @@ data Value
   deriving (Eq, Show)
 
 data RTEnv = RTEnv
-  { rtAlphas :: M.Map String (S.Set Char)
-  , rtVars   :: M.Map String Value
-  , rtLogs   :: [String]
-  , rtFailed :: Bool
+  { rtAlphas       :: M.Map String (S.Set Char)
+  , rtVars         :: M.Map String Value
+  , rtLogs         :: [String]
+  , rtFailed       :: Bool
+  , rtFailureCount :: Int
+  , rtCheckCount   :: Int
+  , rtTimeoutCount :: Int
   }
 
 data EvalResult = EvalResult
-  { erSessionLog :: String
-  , erFailed     :: Bool
+  { erSessionLog   :: String
+  , erFailed       :: Bool
+  , erFailureCount :: Int
+  , erCheckCount   :: Int
+  , erTimeoutCount :: Int
   }
 
 data OutputPaths = OutputPaths
@@ -66,7 +72,7 @@ projectOutputPaths :: FilePath -> OutputPaths
 projectOutputPaths outDir = OutputPaths (outDir </> "logs") (outDir </> "images")
 
 emptyRTEnv :: RTEnv
-emptyRTEnv = RTEnv M.empty M.empty [] False
+emptyRTEnv = RTEnv M.empty M.empty [] False 0 0 0
 
 rtEnvFailed :: RTEnv -> Bool
 rtEnvFailed = rtFailed
@@ -230,6 +236,12 @@ evalExpr env (ECompose _ e1 e2) =
 logLine :: String -> RTEnv -> RTEnv
 logLine s env = env { rtLogs = s : rtLogs env }
 
+markCheck :: RTEnv -> RTEnv
+markCheck env = env { rtCheckCount = rtCheckCount env + 1 }
+
+markTimeout :: RTEnv -> RTEnv
+markTimeout env = env { rtTimeoutCount = rtTimeoutCount env + 1 }
+
 describeVal :: Value -> String
 describeVal (VDFA d)   = "DFA (" ++ show (dfaStateCount d) ++ " states)"
 describeVal (VNFA n)   = "NFA (" ++ show (nfaStateCount n) ++ " states)"
@@ -252,7 +264,13 @@ evalProgramWithPaths paths decls = do
       sessionPath = opLogDir paths </> "session.log"
   writeFile sessionPath sessionText
   putStrLn $ "[LOG] Combined session log saved to " ++ sessionPath
-  return (EvalResult sessionText (rtFailed finalEnv))
+  return EvalResult
+    { erSessionLog = sessionText
+    , erFailed = rtFailed finalEnv
+    , erFailureCount = rtFailureCount finalEnv
+    , erCheckCount = rtCheckCount finalEnv
+    , erTimeoutCount = rtTimeoutCount finalEnv
+    }
 
 evalDeclsFrom :: OutputPaths -> RTEnv -> Program -> IO RTEnv
 evalDeclsFrom paths env decls = do
@@ -317,11 +335,15 @@ stepDecl paths env (DRun ln expr inp mLim) = do
       let res = runTM lim tm inp
       in emitLine ("[RUN]  line " ++ show ln ++ ": " ++ lbl ++ "(" ++ show inp ++ ") => "
                    ++ show (tmrVerdict res) ++ " | tape=" ++ show (tmrFinalTape res)
-                   ++ " (steps=" ++ show (tmrSteps res) ++ ", cells=" ++ show (tmrCellsUsed res) ++ ")") env
+                   ++ " (steps=" ++ show (tmrSteps res) ++ ", cells=" ++ show (tmrCellsUsed res) ++ ")")
+                   (case tmrVerdict res of TMTimeout _ -> markTimeout env; _ -> env)
     _ -> stepDecl paths env (DTest ln expr inp Nothing mLim)
 
-stepDecl _ env (DTest ln expr inp mExp mLim) = do
-  let v   = evalExpr env expr
+stepDecl _ env0 (DTest ln expr inp mExp mLim) = do
+  let env = case mExp of
+              Just _  -> markCheck env0
+              Nothing -> env0
+      v   = evalExpr env expr
       lim = fromMaybe defaultStepLimit mLim
       lbl = exprLabel expr
   case v of
@@ -347,7 +369,8 @@ stepDecl _ env (DTest ln expr inp mExp mLim) = do
           verdict = if pdaTimedOut res then "TIMEOUT" else if pdaAccepted res then "ACCEPT" else "REJECT"
       in emitLine ("[TEST] line " ++ show ln ++ ": " ++ lbl ++ " (PDA) on " ++ show inp
                    ++ " => " ++ verdict ++ " (configs=" ++ show (pdaConfigsUsed res)
-                   ++ ", max_stack=" ++ show (pdaMaxStack res) ++ ")") env
+                   ++ ", max_stack=" ++ show (pdaMaxStack res) ++ ")")
+                   (if pdaTimedOut res then markTimeout env else env)
     VTM tm ->
       let res = runTM lim tm inp
           verdict = case tmrVerdict res of
@@ -356,10 +379,13 @@ stepDecl _ env (DTest ln expr inp mExp mLim) = do
                       TMTimeout k -> "TIMEOUT(" ++ show k ++ ")"
       in emitLine ("[TEST] line " ++ show ln ++ ": " ++ lbl ++ " (TM) on " ++ show inp
                    ++ " => " ++ verdict ++ " (steps=" ++ show (tmrSteps res)
-                   ++ ", cells=" ++ show (tmrCellsUsed res) ++ ")") env
+                   ++ ", cells=" ++ show (tmrCellsUsed res) ++ ")")
+                   (case tmrVerdict res of TMTimeout _ -> markTimeout env; _ -> env)
     _ -> emitFail ln ("[TEST ERROR] cannot run 'test' on " ++ describeVal v) env
 
-stepDecl _ env (DAssert ln akind) = case akind of
+stepDecl _ env0 (DAssert ln akind) =
+  let env = markCheck env0
+  in case akind of
   AEquiv e1 e2 ->
     case (evalExpr env e1, evalExpr env e2) of
       (VMealy m1, VMealy m2) ->
@@ -594,7 +620,10 @@ emitLine :: String -> RTEnv -> IO RTEnv
 emitLine msg env = putStrLn msg >> return (logLine msg env)
 
 emitFail :: Line -> String -> RTEnv -> IO RTEnv
-emitFail pos msg env = emitLine (formatAt pos msg) (env { rtFailed = True })
+emitFail pos msg env = emitLine (formatAt pos msg) (env { rtFailed = True, rtFailureCount = rtFailureCount env + 1 })
+
+emitInconclusive :: Line -> String -> RTEnv -> IO RTEnv
+emitInconclusive pos msg env = emitLine (formatAt pos msg) (markTimeout env { rtFailed = True })
 
 drawDot :: String -> FilePath -> String -> RTEnv -> IO RTEnv
 drawDot lbl basePath dotSrc env = do
@@ -644,12 +673,12 @@ evalMembershipAssert ln expectAccept expr inp mLim env = do
     VPDA p ->
       let res = runPDA lim p inp
       in if pdaTimedOut res
-           then emitFail ln ("[ASSERT FAIL] " ++ hdr ++ " => TIMEOUT(" ++ show lim ++ ")") env
+           then emitInconclusive ln ("[ASSERT INCONCLUSIVE] " ++ hdr ++ " => TIMEOUT(" ++ show lim ++ ")") env
            else checkBool (pdaAccepted res)
     VTM tm ->
       let res = runTM lim tm inp
       in case tmrVerdict res of
            TMAccept    -> checkBool True
            TMReject    -> checkBool False
-           TMTimeout k -> emitFail ln ("[ASSERT FAIL] " ++ hdr ++ " => TIMEOUT(" ++ show k ++ ")") env
+           TMTimeout k -> emitInconclusive ln ("[ASSERT INCONCLUSIVE] " ++ hdr ++ " => TIMEOUT(" ++ show k ++ ")") env
     _ -> emitFail ln ("[ASSERT FAIL] cannot run '" ++ name ++ "' on " ++ describeVal v) env
