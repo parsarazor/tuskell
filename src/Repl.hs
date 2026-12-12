@@ -29,7 +29,7 @@ evalReplSnippet st src = evalReplSnippetWith Nothing st src
 evalReplSnippetWith :: Maybe FilePath -> ReplState -> String -> IO (ReplState, Bool)
 evalReplSnippetWith mSrcPath st src
   | null (trim src) = return (st, True)
-  | otherwise = case tokenize src of
+  | otherwise = case tokenizeFile (maybe "<repl>" id mSrcPath) src of
       Left err -> do
         hPutStrLn stderr err
         return (st, False)

@@ -224,39 +224,35 @@ resolveDecls keepAll baseDir stack loaded decls = go loaded [] decls
     go seen acc [] = return (Right (reverse acc, seen))
     go seen acc (DImport ln relPath : rest)
       | null (trim relPath) =
-          return (Left ("Import error at line " ++ show ln ++ ": empty import path"))
+          return (Left (formatAt ln "Import error: empty import path"))
       | otherwise = do
           let target = if isAbsolute relPath then relPath else baseDir </> relPath
           exists <- doesFileExist target
           if not exists
-            then return (Left ("Import error at line " ++ show ln ++ ": file not found '" ++ relPath ++ "'"))
+            then return (Left (formatAt ln ("Import error: file not found '" ++ relPath ++ "'")))
             else do
               canonRes <- try (canonicalizePath target) :: IO (Either IOException FilePath)
               case canonRes of
                 Left ex ->
-                  return (Left ("Import error at line " ++ show ln ++ ": cannot resolve '" ++ relPath ++ "': " ++ show ex))
+                  return (Left (formatAt ln ("Import error: cannot resolve '" ++ relPath ++ "': " ++ show ex)))
                 Right canon
                   | canon `elem` stack ->
-                      return (Left ("Import cycle detected at line " ++ show ln ++ ": " ++ intercalate " -> " (reverse (canon : stack))))
+                      return (Left (formatAt ln ("Import cycle detected: " ++ intercalate " -> " (reverse (canon : stack)))))
                   | canon `S.member` seen ->
                       go seen acc rest
                   | otherwise -> do
                       srcRes <- try (do s <- readFile canon; _ <- evaluate (length s); return s) :: IO (Either IOException String)
                       case srcRes of
                         Left ex ->
-                          return (Left ("Import error at line " ++ show ln ++ " reading '" ++ relPath ++ "': " ++ show ex))
-                        Right src -> case tokenize src of
-                          Left err ->
-                            return (Left ("In imported file '" ++ relPath ++ "': " ++ err))
-                          Right toks -> case parseProgram toks of
-                            Left err ->
-                              return (Left ("In imported file '" ++ relPath ++ "': " ++ err))
-                            Right importedAst -> do
-                              subRes <- resolveDecls False (takeDirectory canon) (canon : stack) (S.insert canon seen) importedAst
-                              case subRes of
-                                Left err -> return (Left err)
-                                Right (importedDecls, seen') ->
-                                  go seen' (reverse importedDecls ++ acc) rest
+                          return (Left (formatAt ln ("Import error reading '" ++ relPath ++ "': " ++ show ex)))
+                        Right src -> case tokenizeFile canon src >>= parseProgram of
+                          Left err -> return (Left err)
+                          Right importedAst -> do
+                            subRes <- resolveDecls False (takeDirectory canon) (canon : stack) (S.insert canon seen) importedAst
+                            case subRes of
+                              Left err -> return (Left err)
+                              Right (importedDecls, seen') ->
+                                go seen' (reverse importedDecls ++ acc) rest
     go seen acc (d : rest)
       | keepAll || isDefinitionDecl d = go seen (d : acc) rest
       | otherwise                     = go seen acc rest
@@ -270,7 +266,7 @@ compileAndRunFile srcPath outPaths dumpTokens dumpAST checkOnly = do
       return False
     Right src -> do
       putStrLn $ "=== Tuskell Compiler: " ++ srcPath ++ " ==="
-      case tokenize src of
+      case tokenizeFile srcPath src of
         Left err -> hPutStrLn stderr err >> return False
         Right tokens -> do
           when dumpTokens $ do

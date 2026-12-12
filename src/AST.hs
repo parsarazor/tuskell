@@ -1,5 +1,6 @@
 module AST
-  ( Line
+  ( Line(..)
+  , formatAt
   , AutoKind(..)
   , MoveDir(..)
   , Program
@@ -14,7 +15,24 @@ module AST
   , exprLabel
   ) where
 
-type Line = Int
+data Line = SourcePos
+  { sourcePath :: FilePath
+  , sourceRow :: !Int
+  , sourceColumn :: !Int
+  , sourceText :: String
+  } deriving (Eq)
+
+-- Keep AST/token dumps and execution logs compact.
+instance Show Line where
+  show = show . sourceRow
+
+formatAt :: Line -> String -> String
+formatAt (SourcePos path row col text) msg =
+  path ++ ":" ++ show row ++ ":" ++ show col ++ ": " ++ msg
+  ++ "\n  " ++ text ++ "\n  " ++ map pad (take (col - 1) text) ++ "^"
+  where
+    pad '\t' = '\t'
+    pad _    = ' '
 
 data AutoKind = KDFA | KNFA | KMealy | KPDA | KTM
   deriving (Eq, Show)

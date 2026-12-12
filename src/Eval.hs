@@ -312,7 +312,7 @@ stepDecl paths env (DRun ln expr inp mLim) = do
   case v of
     VMealy m -> case mealyRun m inp of
       Right o -> emitLine ("[RUN]  line " ++ show ln ++ ": " ++ lbl ++ "(" ++ show inp ++ ") => " ++ show o) env
-      Left e  -> emitFail ("[RUN ERROR] line " ++ show ln ++ ": " ++ lbl ++ "(" ++ show inp ++ ") => " ++ e) env
+      Left e  -> emitFail ln ("[RUN ERROR] " ++ lbl ++ "(" ++ show inp ++ ") => " ++ e) env
     VTM tm ->
       let res = runTM lim tm inp
       in emitLine ("[RUN]  line " ++ show ln ++ ": " ++ lbl ++ "(" ++ show inp ++ ") => "
@@ -333,11 +333,11 @@ stepDecl _ env (DTest ln expr inp mExp mLim) = do
                 ++ " => " ++ if nfaAccepts n inp then "ACCEPT" else "REJECT") env
     VMealy m ->
       case mealyRun m inp of
-        Left err -> emitFail ("[TEST FAIL] line " ++ show ln ++ ": " ++ lbl ++ " => " ++ err) env
+        Left err -> emitFail ln ("[TEST FAIL] " ++ lbl ++ " => " ++ err) env
         Right o  -> case mExp of
           Nothing -> emitLine ("[TEST] line " ++ show ln ++ ": " ++ lbl ++ "(" ++ show inp ++ ") => " ++ show o) env
           Just ex | o == ex   -> emitLine ("[TEST PASS] line " ++ show ln ++ ": " ++ lbl ++ "(" ++ show inp ++ ") == " ++ show ex) env
-                  | otherwise -> emitFail ("[TEST FAIL] line " ++ show ln ++ ": " ++ lbl ++ "(" ++ show inp ++ ") => got " ++ show o ++ ", expected " ++ show ex) env
+                  | otherwise -> emitFail ln ("[TEST FAIL] " ++ lbl ++ "(" ++ show inp ++ ") => got " ++ show o ++ ", expected " ++ show ex) env
     VCFG g ->
       let ok = case cykParse g inp of Just _ -> True; Nothing -> False
       in emitLine ("[TEST] line " ++ show ln ++ ": " ++ lbl ++ " (CYK) on " ++ show inp
@@ -357,7 +357,7 @@ stepDecl _ env (DTest ln expr inp mExp mLim) = do
       in emitLine ("[TEST] line " ++ show ln ++ ": " ++ lbl ++ " (TM) on " ++ show inp
                    ++ " => " ++ verdict ++ " (steps=" ++ show (tmrSteps res)
                    ++ ", cells=" ++ show (tmrCellsUsed res) ++ ")") env
-    _ -> emitFail ("[TEST ERROR] line " ++ show ln ++ ": cannot run 'test' on " ++ describeVal v) env
+    _ -> emitFail ln ("[TEST ERROR] cannot run 'test' on " ++ describeVal v) env
 
 stepDecl _ env (DAssert ln akind) = case akind of
   AEquiv e1 e2 ->
@@ -365,43 +365,43 @@ stepDecl _ env (DAssert ln akind) = case akind of
       (VMealy m1, VMealy m2) ->
         case mealyEquivalent m1 m2 of
           Right () -> emitLine ("[ASSERT PASS] line " ++ show ln ++ ": equiv(" ++ exprLabel e1 ++ ", " ++ exprLabel e2 ++ ") => EQUIVALENT") env
-          Left w   -> emitFail ("[ASSERT FAIL] line " ++ show ln ++ ": equiv(" ++ exprLabel e1 ++ ", " ++ exprLabel e2 ++ ") => NOT EQUIVALENT (witness: " ++ show w ++ ")") env
+          Left w   -> emitFail ln ("[ASSERT FAIL] equiv(" ++ exprLabel e1 ++ ", " ++ exprLabel e2 ++ ") => NOT EQUIVALENT (witness: " ++ show w ++ ")") env
       (v1, v2) ->
         case dfaEquivalent (valueAsDFA v1) (valueAsDFA v2) of
           Right () -> emitLine ("[ASSERT PASS] line " ++ show ln ++ ": equiv(" ++ exprLabel e1 ++ ", " ++ exprLabel e2 ++ ") => EQUIVALENT") env
-          Left w   -> emitFail ("[ASSERT FAIL] line " ++ show ln ++ ": equiv(" ++ exprLabel e1 ++ ", " ++ exprLabel e2 ++ ") => NOT EQUIVALENT (witness: " ++ show w ++ ")") env
+          Left w   -> emitFail ln ("[ASSERT FAIL] equiv(" ++ exprLabel e1 ++ ", " ++ exprLabel e2 ++ ") => NOT EQUIVALENT (witness: " ++ show w ++ ")") env
 
   AEmpty e ->
     case evalExpr env e of
       VCFG g ->
         if cfgIsEmpty g
           then emitLine ("[ASSERT PASS] line " ++ show ln ++ ": empty(" ++ exprLabel e ++ ") => EMPTY (E_CFG)") env
-          else emitFail ("[ASSERT FAIL] line " ++ show ln ++ ": empty(" ++ exprLabel e ++ ") => NON-EMPTY (E_CFG)") env
+          else emitFail ln ("[ASSERT FAIL] empty(" ++ exprLabel e ++ ") => NON-EMPTY (E_CFG)") env
       v ->
         case dfaIsEmpty (valueAsDFA v) of
           Nothing -> emitLine ("[ASSERT PASS] line " ++ show ln ++ ": empty(" ++ exprLabel e ++ ") => EMPTY (E_DFA)") env
-          Just w  -> emitFail ("[ASSERT FAIL] line " ++ show ln ++ ": empty(" ++ exprLabel e ++ ") => NON-EMPTY (witness: " ++ show w ++ ")") env
+          Just w  -> emitFail ln ("[ASSERT FAIL] empty(" ++ exprLabel e ++ ") => NON-EMPTY (witness: " ++ show w ++ ")") env
 
   ANonEmpty e ->
     case evalExpr env e of
       VCFG g ->
         if not (cfgIsEmpty g)
           then emitLine ("[ASSERT PASS] line " ++ show ln ++ ": nonempty(" ++ exprLabel e ++ ") => NON-EMPTY (E_CFG)") env
-          else emitFail ("[ASSERT FAIL] line " ++ show ln ++ ": nonempty(" ++ exprLabel e ++ ") => EMPTY (E_CFG)") env
+          else emitFail ln ("[ASSERT FAIL] nonempty(" ++ exprLabel e ++ ") => EMPTY (E_CFG)") env
       v ->
         case dfaIsEmpty (valueAsDFA v) of
           Just w  -> emitLine ("[ASSERT PASS] line " ++ show ln ++ ": nonempty(" ++ exprLabel e ++ ") => NON-EMPTY (witness: " ++ show w ++ ")") env
-          Nothing -> emitFail ("[ASSERT FAIL] line " ++ show ln ++ ": nonempty(" ++ exprLabel e ++ ") => EMPTY") env
+          Nothing -> emitFail ln ("[ASSERT FAIL] nonempty(" ++ exprLabel e ++ ") => EMPTY") env
 
   ASubset e1 e2 ->
     case dfaSubset (valueAsDFA (evalExpr env e1)) (valueAsDFA (evalExpr env e2)) of
       Right () -> emitLine ("[ASSERT PASS] line " ++ show ln ++ ": subset(" ++ exprLabel e1 ++ ", " ++ exprLabel e2 ++ ") => TRUE") env
-      Left w   -> emitFail ("[ASSERT FAIL] line " ++ show ln ++ ": subset(" ++ exprLabel e1 ++ ", " ++ exprLabel e2 ++ ") => FALSE (counterexample: " ++ show w ++ ")") env
+      Left w   -> emitFail ln ("[ASSERT FAIL] subset(" ++ exprLabel e1 ++ ", " ++ exprLabel e2 ++ ") => FALSE (counterexample: " ++ show w ++ ")") env
 
   AInfinite e ->
     if dfaIsInfinite (valueAsDFA (evalExpr env e))
       then emitLine ("[ASSERT PASS] line " ++ show ln ++ ": infinite(" ++ exprLabel e ++ ") => INFINITE") env
-      else emitFail ("[ASSERT FAIL] line " ++ show ln ++ ": infinite(" ++ exprLabel e ++ ") => FINITE") env
+      else emitFail ln ("[ASSERT FAIL] infinite(" ++ exprLabel e ++ ") => FINITE") env
 
   AAccepts e inp mLim ->
     evalMembershipAssert ln True e inp mLim env
@@ -430,7 +430,7 @@ stepDecl paths env (DDraw _ expr mCustom) = do
 stepDecl paths env (DTrace ln expr inp mLogPath mLim) =
   case mLogPath of
     Just p | isAbsolute p || ".." `elem` splitDirectories p ->
-      emitFail ("[TRACE ERROR] line " ++ show ln ++ ": trace path " ++ show p ++ " must stay within output directory") env
+      emitFail ln ("[TRACE ERROR] trace path " ++ show p ++ " must stay within output directory") env
     _ -> do
       let v          = evalExpr env expr
           lbl        = exprLabel expr
@@ -445,7 +445,7 @@ stepDecl paths env (DTrace ln expr inp mLogPath mLim) =
       hasLogSymlink <- anySymlinkPrefix (opLogDir paths) relParts
       hasImgSymlink <- anySymlinkPrefix (opImageDir paths) relParts
       if hasLogSymlink || hasImgSymlink
-        then emitFail ("[TRACE ERROR] line " ++ show ln ++ ": trace path " ++ show relPath ++ " traverses a symbolic link") env
+        then emitFail ln ("[TRACE ERROR] trace path " ++ show relPath ++ " traverses a symbolic link") env
         else do
           createDirectoryIfMissing True (takeDirectory logFile)
           createDirectoryIfMissing True (takeDirectory graphBase)
@@ -593,8 +593,8 @@ stepDecl paths env (DProfile _ expr inputs mLim) = do
 emitLine :: String -> RTEnv -> IO RTEnv
 emitLine msg env = putStrLn msg >> return (logLine msg env)
 
-emitFail :: String -> RTEnv -> IO RTEnv
-emitFail msg env = putStrLn msg >> return (logLine msg (env { rtFailed = True }))
+emitFail :: Line -> String -> RTEnv -> IO RTEnv
+emitFail pos msg env = emitLine (formatAt pos msg) (env { rtFailed = True })
 
 drawDot :: String -> FilePath -> String -> RTEnv -> IO RTEnv
 drawDot lbl basePath dotSrc env = do
@@ -636,7 +636,7 @@ evalMembershipAssert ln expectAccept expr inp mLim env = do
       checkBool actual =
         if actual == expectAccept
           then emitLine ("[ASSERT PASS] line " ++ show ln ++ ": " ++ hdr ++ " => " ++ if actual then "ACCEPT" else "REJECT") env
-          else emitFail ("[ASSERT FAIL] line " ++ show ln ++ ": " ++ hdr ++ " => " ++ if actual then "ACCEPT" else "REJECT") env
+          else emitFail ln ("[ASSERT FAIL] " ++ hdr ++ " => " ++ if actual then "ACCEPT" else "REJECT") env
   case v of
     VDFA d -> checkBool (dfaAccepts d inp)
     VNFA n -> checkBool (nfaAccepts n inp)
@@ -644,12 +644,12 @@ evalMembershipAssert ln expectAccept expr inp mLim env = do
     VPDA p ->
       let res = runPDA lim p inp
       in if pdaTimedOut res
-           then emitFail ("[ASSERT FAIL] line " ++ show ln ++ ": " ++ hdr ++ " => TIMEOUT(" ++ show lim ++ ")") env
+           then emitFail ln ("[ASSERT FAIL] " ++ hdr ++ " => TIMEOUT(" ++ show lim ++ ")") env
            else checkBool (pdaAccepted res)
     VTM tm ->
       let res = runTM lim tm inp
       in case tmrVerdict res of
            TMAccept    -> checkBool True
            TMReject    -> checkBool False
-           TMTimeout k -> emitFail ("[ASSERT FAIL] line " ++ show ln ++ ": " ++ hdr ++ " => TIMEOUT(" ++ show k ++ ")") env
-    _ -> emitFail ("[ASSERT FAIL] line " ++ show ln ++ ": cannot run '" ++ name ++ "' on " ++ describeVal v) env
+           TMTimeout k -> emitFail ln ("[ASSERT FAIL] " ++ hdr ++ " => TIMEOUT(" ++ show k ++ ")") env
+    _ -> emitFail ln ("[ASSERT FAIL] cannot run '" ++ name ++ "' on " ++ describeVal v) env
