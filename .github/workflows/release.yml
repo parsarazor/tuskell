@@ -1,0 +1,99 @@
+name: Release binaries
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - examples/ch1_times3.tsk
+  workflow_dispatch:
+  push:
+    tags: ['v[0-9]*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: linux-x86_64
+          - os: macos-15
+            target: macos-arm64
+          - os: windows-2022
+            target: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    env:
+      PACKAGE: tuskell-${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: haskell-actions/setup@v2
+        with:
+          ghc-version: '9.10'
+          cabal-version: '3.12'
+
+      - name: Build and bundle examples
+        shell: bash
+        run: |
+          mkdir -p build/obj "$PACKAGE"
+          ghc --make -O2 -Wall -Wno-unused-imports -Werror -isrc \
+            -outputdir build/obj app/Main.hs -o "$PACKAGE/tuskell${{ runner.os == 'Windows' && '.exe' || '' }}"
+          cp -R README.md LICENSE examples "$PACKAGE/"
+
+      - name: Smoke-test the bundled walkthrough
+        shell: bash
+        run: |
+          cd "$PACKAGE"
+          ./tuskell examples/ch1_times3.tsk --out ../out
+          test -s ../out/times9_x5.log
+          ./tuskell --out ../repl-out <<'EOF' | tee ../repl.txt
+          import "examples/ch1_times3.tsk"
+          assert equiv(Times9Min, Times3)
+          run Times3 "10"
+          run Times9Min "10"
+          assert equiv(Times9Min, Times9)
+          :quit
+          EOF
+          grep -F 'NOT EQUIVALENT (witness: "10")' ../repl.txt
+          grep -F 'Times3("10") => "11"' ../repl.txt
+          grep -F 'Times9Min("10") => "10"' ../repl.txt
+          grep -F 'equiv(Times9Min, Times9) => EQUIVALENT' ../repl.txt
+
+      - name: Archive Linux or macOS executable
+        if: runner.os != 'Windows'
+        run: tar -czf "$PACKAGE.tar.gz" "$PACKAGE"
+      - name: Archive Windows executable
+        if: runner.os == 'Windows'
+        run: Compress-Archive -Path $env:PACKAGE -DestinationPath "$env:PACKAGE.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PACKAGE }}
+          path: |
+            ${{ env.PACKAGE }}.tar.gz
+            ${{ env.PACKAGE }}.zip
+          if-no-files-found: error
+
+  draft:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: tuskell-*
+          merge-multiple: true
+      - name: Create a draft for maintainer review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          assets=(tuskell-linux-x86_64.tar.gz tuskell-macos-arm64.tar.gz tuskell-windows-x86_64.zip)
+          sha256sum "${assets[@]}" > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" "${assets[@]}" SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes \
+            --title "Tuskell $GITHUB_REF_NAME"
