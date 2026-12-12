@@ -142,7 +142,7 @@ runNondetTM worstCase stepLimit tm inp =
   in bfs (Seq.singleton (initCfg, 0, S.singleton 0, [], initAnc))
          (S.singleton initCfg) M.empty 0 0 1 Nothing M.empty Nothing Nothing
   where
-    maxConfigs = max 50000 (stepLimit * 100)
+    maxConfigs = max 50000 (toInteger stepLimit * 100)
 
     mkTimeoutRes depth cells tape path =
       TMRunResult (TMTimeout stepLimit) depth (S.size cells) (extractCleanTape tape)

@@ -83,6 +83,7 @@ main = do
     , ("TM: nondeterministic cross-branch cycle times out instead of rejecting", testNTMCrossBranchCycleTimeout)
     , ("TM: nondeterministic converging halting branches reject (no false timeout)", testNTMConvergingReject)
     , ("TM: nondeterministic profile counts merged branches accurately", testNTMProfileMergedBranch)
+    , ("TM: maximum step limit does not shrink the configuration budget", testNTMProfileMaxLimit)
     , ("TM: nondeterministic profile reports timeout if any branch does not halt", testNTMProfileIncompleteTimeout)
     , ("TM: nondeterministic timeout preserves tape and trace", testNTMTimeoutPreservesTrace)
     , ("TM: nondeterministic profile reports worst-case branch depth", testNTMProfileWorstCase)
@@ -351,6 +352,14 @@ testNTMProfileMergedBranch = return $ do
       res = runTMProfile 50 tm "a"
   assertEq "merged-branch profile verdict" TMAccept (tmrVerdict res)
   assertEq "merged-branch worst-case depth" 5 (tmrSteps res)
+
+testNTMProfileMaxLimit :: IO TestResult
+testNTMProfileMaxLimit = return $ do
+  -- All branches accept, but profiling visits 65,535 nodes (above the 50,000 minimum).
+  let tm = TM S.empty 0 (S.singleton 15) S.empty
+             (M.fromList [ ((q, '_'), [TMTrans '_' dir (q+1) | dir <- [TMS, TMR]])
+                         | q <- [0..14] ]) M.empty
+  assertEq "profile at maxBound" TMAccept (tmrVerdict (runTMProfile maxBound tm ""))
 
 testNTMProfileIncompleteTimeout :: IO TestResult
 testNTMProfileIncompleteTimeout = return $ do
