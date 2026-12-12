@@ -9,5 +9,5 @@ snippets = ["snippets/tuskell.json"]
 
 [grammars.tuskell]
 repository = "https://github.com/parsarazor/tuskell"
-rev = "b684e8d503cdf005b30fbbb36bb7ad44009edff3"
+rev = "3c57cad0ee1ed7a75d02dd65ec5020ced00ca4a2"
 path = "editors/tree-sitter-tuskell"
