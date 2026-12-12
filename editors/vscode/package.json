@@ -1,0 +1,48 @@
+{
+  "name": "tuskell-language",
+  "displayName": "Tuskell Language Support",
+  "description": "Syntax highlighting, bracket pairing and snippets for Tuskell (.tsk) theory-of-computation files",
+  "version": "0.1.0",
+  "publisher": "parsarazor",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/parsarazor/tuskell.git",
+    "directory": "editors/vscode"
+  },
+  "engines": {
+    "vscode": "^1.60.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Snippets"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "tuskell",
+        "aliases": [
+          "Tuskell",
+          "tuskell"
+        ],
+        "extensions": [
+          ".tsk"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "tuskell",
+        "scopeName": "source.tuskell",
+        "path": "./syntaxes/tuskell.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "tuskell",
+        "path": "./snippets/tuskell.json"
+      }
+    ]
+  }
+}

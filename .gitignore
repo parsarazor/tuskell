@@ -4,4 +4,5 @@ build/
 out/
 *.hi
 *.o
+*.vsix
 tuskell
