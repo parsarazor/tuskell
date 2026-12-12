@@ -11,6 +11,7 @@ import System.IO (hPutStrLn, stderr)
 
 data Command
   = CmdHelp
+  | CmdVersion
   | CmdRepl FilePath
   | CmdNew FilePath
   | CmdRun FilePath
@@ -23,6 +24,7 @@ parseCommand :: [String] -> Either String Command
 parseCommand [] = Right (CmdRepl "out")
 parseCommand ["-h"] = Right CmdHelp
 parseCommand ["--help"] = Right CmdHelp
+parseCommand ["--version"] = Right CmdVersion
 parseCommand ("repl" : rest) = parseReplOpts "out" rest
 parseCommand ("new" : [dir]) = Right (CmdNew dir)
 parseCommand ("new" : []) = Left "Usage: tuskell new <project-name>"
@@ -95,6 +97,7 @@ usageText = unlines
   , "  --dump-ast        Print parsed Abstract Syntax Tree"
   , "  --check-only      Run lexer, parser, and semantic/undecidability checks only"
   , "  -h, --help        Show this help message"
+  , "  --version         Print the compiler version"
   ]
 
 main :: IO ()
@@ -106,6 +109,7 @@ main = do
     Right c  -> return c
   case cmd of
     CmdHelp -> putStr usageText >> exitSuccess
+    CmdVersion -> putStrLn "tuskell 0.1.0"
     CmdRepl outDir -> runRepl (projectOutputPaths outDir) >> exitSuccess
     CmdNew dir -> do
       res <- initProject dir
