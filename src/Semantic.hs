@@ -246,6 +246,10 @@ checkDecl env (DTest ln expr inp mExp _) =
   let (mTy, env1) = checkExpr env expr
       env2        = checkInputChars ln mTy inp env1
   in case (mTy, mExp) of
+       (Just TPCP_T, _) ->
+         addDiag ln DError "Type error: 'test' is not supported on PCP instances (use 'solve')" env2
+       (Just TSAT_T, _) ->
+         addDiag ln DError "Type error: 'test' is not supported on SAT formulas (use 'solve' or 'reduce')" env2
        (Just (TMealy_T _ outKey), Just expStr) ->
          checkOutputChars ln outKey expStr env2
        (Just _, Just _) ->
@@ -331,7 +335,16 @@ checkDecl env (DReduce ln name target _) =
 
 checkDecl env (DProfile ln expr inputs _) =
   let (mTy, env1) = checkExpr env expr
-  in foldl' (\e s -> checkInputChars ln mTy s e) env1 inputs
+      envChecked = case mTy of
+        Just (TDFA_T _) -> env1
+        Just (TNFA_T _) -> env1
+        Just (TTM_T _)  -> env1
+        Just (TPDA_T _) -> env1
+        Just ty ->
+          addDiag ln DError
+            ("Type error: 'profile' supports only DFA, NFA, TM, or PDA, got " ++ typeLabel ty) env1
+        Nothing -> env1
+  in foldl' (\e s -> checkInputChars ln mTy s e) envChecked inputs
 
 isRegular, isContextFree, isRecognizer :: StaticType -> Bool
 isRegular TDFA_T{} = True

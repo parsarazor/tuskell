@@ -267,49 +267,59 @@ resolveDecls observe keepAll baseDir stack loaded decls = go loaded [] decls
       | keepAll || isDefinitionDecl d = go seen (d : acc) rest
       | otherwise                     = go seen acc rest
 
+data CompileRunResult = CompileRunResult
+  { crrOk         :: Bool
+  , crrEvalResult :: Maybe EvalResult
+  }
+
 compileAndRunFile :: FilePath -> OutputPaths -> Bool -> Bool -> Bool -> IO Bool
 compileAndRunFile = compileAndRunFileWithObserver (const (return ()))
 
 compileAndRunFileWithObserver :: ImportObserver -> FilePath -> OutputPaths -> Bool -> Bool -> Bool -> IO Bool
-compileAndRunFileWithObserver observe srcPath outPaths dumpTokens dumpAST checkOnly = do
+compileAndRunFileWithObserver observe srcPath outPaths dumpTokens dumpAST checkOnly =
+  crrOk <$> compileAndRunFileDetailed observe srcPath outPaths dumpTokens dumpAST checkOnly
+
+compileAndRunFileDetailed :: ImportObserver -> FilePath -> OutputPaths -> Bool -> Bool -> Bool -> IO CompileRunResult
+compileAndRunFileDetailed observe srcPath outPaths dumpTokens dumpAST checkOnly = do
+  let compileFailed = CompileRunResult False Nothing
   srcRes <- try (do s <- readFile srcPath; _ <- evaluate (length s); return s) :: IO (Either IOException String)
   case srcRes of
     Left ex -> do
       hPutStrLn stderr (formatAt (SourcePos srcPath 1 1 "") ("I/O error reading file: " ++ sanitizeDisplay (show ex)))
-      return False
+      return compileFailed
     Right src -> do
       putStrLn $ "=== Tuskell Compiler: " ++ sanitizeDisplay srcPath ++ " ==="
       case tokenizeFile srcPath src of
-        Left err -> hPutStrLn stderr err >> return False
+        Left err -> hPutStrLn stderr err >> return compileFailed
         Right tokens -> do
           when dumpTokens $ do
             putStrLn "--- TOKENS ---"
             mapM_ print tokens
           case parseProgram tokens of
-            Left err -> hPutStrLn stderr err >> return False
+            Left err -> hPutStrLn stderr err >> return compileFailed
             Right rawAst -> do
               when dumpAST $ do
                 putStrLn "--- AST ---"
                 mapM_ print rawAst
               impRes <- resolveImportsObserved observe srcPath rawAst
               case impRes of
-                Left err -> hPutStrLn stderr err >> return False
+                Left err -> hPutStrLn stderr err >> return compileFailed
                 Right ast -> do
                   let diags = checkProgram ast
                   mapM_ (putStrLn . formatDiagnostic) diags
                   if hasErrors diags
                     then do
                       hPutStrLn stderr "Compilation aborted due to semantic / type / undecidability errors."
-                      return False
+                      return compileFailed
                     else if checkOnly
                       then do
                         putStrLn "Semantic, type & decidability checks passed with 0 errors."
-                        return True
+                        return (CompileRunResult True Nothing)
                       else do
                         evalRes <- try (evalProgramWithPaths outPaths ast) :: IO (Either IOException EvalResult)
                         case evalRes of
-                          Left ex -> hPutStrLn stderr ("I/O error during execution: " ++ show ex) >> return False
-                          Right res -> return (not (erFailed res))
+                          Left ex -> hPutStrLn stderr ("I/O error during execution: " ++ show ex) >> return compileFailed
+                          Right res -> return (CompileRunResult (not (erFailed res)) (Just res))
 
 runProject :: FilePath -> Bool -> IO Bool
 runProject root checkOnly = do
@@ -323,6 +333,12 @@ runProject root checkOnly = do
             , opImageDir = pcRoot cfg </> pcImagesDir cfg
             }
       compileAndRunFile entryPath outPaths False False checkOnly
+
+data ProjectTestOutcome
+  = ProjectTestPass
+  | ProjectTestFail
+  | ProjectTestInconclusive String
+  deriving (Eq, Show)
 
 testProject :: FilePath -> IO Bool
 testProject root = do
@@ -341,15 +357,25 @@ testProject root = do
           let tskFiles = [ testsPath </> f | f <- entries, takeExtension f == ".tsk" ]
           if null tskFiles
             then do
-              putStrLn $ "No .tsk test files found in " ++ testsPath
-              return True
+              hPutStrLn stderr ("No .tsk test files found in " ++ testsPath)
+              return False
             else do
               putStrLn $ "=== Running " ++ show (length tskFiles) ++ " Tuskell test file(s) in " ++ pcName cfg ++ " ==="
               results <- mapM (runOneTest cfg) tskFiles
-              let passed = length (filter id results)
-                  failed = length results - passed
-              putStrLn $ "\nProject tests: " ++ show passed ++ " passed, " ++ show failed ++ " failed."
-              return (failed == 0)
+              let outcomes = map fst results
+                  totalChecks = sum (map snd results)
+                  passed = length (filter (== ProjectTestPass) outcomes)
+                  failed = length (filter (== ProjectTestFail) outcomes)
+                  inconclusive = length outcomes - passed - failed
+                  checkWord = if totalChecks == 1 then "check" else "checks"
+              putStrLn $ "\nProject tests: " ++ show passed ++ " passed, "
+                ++ show failed ++ " failed, " ++ show inconclusive
+                ++ " inconclusive; " ++ show totalChecks ++ " verifiable "
+                ++ checkWord ++ "."
+              if totalChecks == 0 && failed == 0
+                then hPutStrLn stderr "No verifiable checks found in the test suite. Add assert statements or Mealy tests with expected output (-> \"...\")."
+                else return ()
+              return (failed == 0 && inconclusive == 0 && totalChecks > 0)
   where
     runOneTest cfg f = do
       let name = takeBaseName f
@@ -357,9 +383,28 @@ testProject root = do
             { opLogDir   = pcRoot cfg </> pcLogsDir cfg </> "tests" </> name
             , opImageDir = pcRoot cfg </> pcImagesDir cfg </> "tests" </> name
             }
-      ok <- compileAndRunFile f outPaths False False False
-      putStrLn $ (if ok then "[PASS] " else "[FAIL] ") ++ f
-      return ok
+      res <- compileAndRunFileDetailed (const (return ())) f outPaths False False False
+      let evalRes = crrEvalResult res
+          checks = maybe 0 erCheckCount evalRes
+          timeouts = maybe 0 erTimeoutCount evalRes
+          timeoutReason =
+            show timeouts ++ " timeout" ++ (if timeouts == 1 then "" else "s")
+            ++ "; timeout means membership could not be verified"
+          noCheckReason =
+            "no verifiable checks; add assert statements or Mealy tests with expected output (-> \"...\")"
+          (outcome, suffix) = case evalRes of
+            Nothing -> (ProjectTestFail, "")
+            Just er
+              | erFailureCount er > 0 -> (ProjectTestFail, "")
+              | erTimeoutCount er > 0 -> (ProjectTestInconclusive timeoutReason, " (" ++ timeoutReason ++ ")")
+              | checks == 0 -> (ProjectTestInconclusive noCheckReason, " (" ++ noCheckReason ++ ")")
+              | otherwise -> (ProjectTestPass, " (" ++ show checks ++ " verifiable check" ++ (if checks == 1 then "" else "s") ++ ")")
+          tag = case outcome of
+            ProjectTestPass -> "[PASS] "
+            ProjectTestFail -> "[FAIL] "
+            ProjectTestInconclusive _ -> "[INCONCLUSIVE] "
+      putStrLn $ tag ++ f ++ suffix
+      return (outcome, checks)
 
 trim :: String -> String
 trim = dropWhile isSpace . reverse . dropWhile isSpace . reverse
