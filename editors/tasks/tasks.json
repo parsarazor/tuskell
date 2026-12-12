@@ -14,7 +14,7 @@
         "owner": "tuskell",
         "fileLocation": "absolute",
         "pattern": {
-          "regexp": "^([a-zA-Z]:[\\\\/][^\\n:]*|/[^\\n:]*):(\\d+):(\\d+): (?:\\[([EW])(?:RROR|ARN)\\]\\s*)?(.*)$",
+          "regexp": "^((?:[a-zA-Z]:[\\\\/]|\\\\\\\\|/).+?):(\\d+):(\\d+): (?:\\[([EW])(?:RROR|ARN)\\]\\s*)?(.*)$",
           "file": 1,
           "line": 2,
           "column": 3,
