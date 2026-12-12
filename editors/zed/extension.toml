@@ -1,0 +1,13 @@
+id = "tuskell"
+name = "Tuskell"
+version = "0.1.0"
+schema_version = 1
+authors = ["parsarazor"]
+description = "Tree-sitter highlighting, bracket pairing and snippets for Tuskell .tsk files"
+repository = "https://github.com/parsarazor/tuskell"
+snippets = ["snippets/tuskell.json"]
+
+[grammars.tuskell]
+repository = "https://github.com/parsarazor/tuskell"
+rev = "67c18c7e1504f3c2dccb45b572d3935a0e758026"
+path = "editors/tree-sitter-tuskell"
