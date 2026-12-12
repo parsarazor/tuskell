@@ -104,6 +104,7 @@ main = do
     , ("Project: static errors reject test on PCP/SAT and unsupported profile targets", testProjectStaticCommandErrors)
     , ("Project: empty and purely exploratory test suites are not successful", testProjectEmptyAndExploratorySuites)
     , ("Project: timed-out exploratory test/run is inconclusive even with passing assertions", testProjectTimeoutInconclusive)
+    , ("Project: PDA and TM timeouts are tracked across commands", testBoundedCommands)
     , ("Project: timed-out membership assertion is inconclusive rather than a true failure", testProjectAssertionTimeoutInconclusive)
     , ("Project: Mealy expected output alone is a verifiable passing check", testProjectMealyExpectedOutputPasses)
     , ("Project: true assertion failure remains a failing test suite", testProjectTrueFailureStillFails)
@@ -561,6 +562,7 @@ testTracePaths = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDir
   existsEscape <- doesFileExist (baseDir </> "escape.log")
   return $ do
     assertBool "traversal trace must fail" (erFailed r1)
+    assertEq "traversal is an execution error" ExecutionError (erStatus r1)
     assertBool "escaped file must not exist" (not existsEscape)
     assertBool "nested relative trace must succeed" (not (erFailed r2) && existsNested)
   where
@@ -698,6 +700,30 @@ testProjectTimeoutInconclusive = bracket createUniqueTempDir removeDirectoryRecu
     (Left err, _) -> return (Left ("test project setup failed: " ++ err))
     (_, Left err) -> return (Left ("run project setup failed: " ++ err))
 
+testBoundedCommands :: IO TestResult
+testBoundedCommands = bracket createUniqueTempDir removeDirectoryRecursive $ \dir -> do
+  let src = unlines
+        [ "alphabet A = a"
+        , "pda Push : A"
+        , "  start state p eps,eps/X->p"
+        , "tm Loop : A"
+        , "  start state q a/a,R->q _/_,R->q"
+        , "test Push \"\" limit 3"
+        , "trace Push \"\" limit 3"
+        , "trace Loop \"a\" limit 2"
+        , "profile Push \"\" limit 3"
+        , "profile Loop \"a\" \"aa\" limit 2"
+        ]
+  case tokenize src >>= parseProgram of
+    Left err -> return (Left err)
+    Right ast -> do
+      res <- evalProgram dir ast
+      return $ do
+        assertBool "bounded commands type-check" (not (hasErrors (checkProgram ast)))
+        assertBool "standalone exploration remains successful" (not (erFailed res))
+        assertEq "exploration does not verify" 0 (erCheckCount res)
+        assertEq "one timeout per input" 6 (erTimeoutCount res)
+
 testProjectAssertionTimeoutInconclusive :: IO TestResult
 testProjectAssertionTimeoutInconclusive = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDir -> do
   let projDir = baseDir </> "demo-assert"
@@ -707,7 +733,7 @@ testProjectAssertionTimeoutInconclusive = bracket createUniqueTempDir removeDire
         , "  start state q0 a/a,S->q0"
         , "  accept state qa"
         , "  reject state qr"
-        , "assert accepts(Loop, \"a\") limit 2"
+        , "assert rejects(Loop, \"a\") limit 2"
         ]
   initRes <- writeStarterProjectTest projDir src
   case (initRes, tokenize src >>= parseProgram) of
@@ -718,7 +744,7 @@ testProjectAssertionTimeoutInconclusive = bracket createUniqueTempDir removeDire
       projectOk <- testProject projDir
       return $ do
         assertBool "source has no semantic errors" (not (hasErrors (checkProgram ast)))
-        assertBool "assertion timeout is unsuccessful but not a true failure" (erFailed evalRes && erFailureCount evalRes == 0)
+        assertBool "assertion timeout is unsuccessful but not a true failure" (erFailed evalRes && erStatus evalRes == AssertionTimeout)
         assertEq "assertion timeout is counted structurally" 1 (erTimeoutCount evalRes)
         assertBool "project suite must not succeed on an assertion timeout" (not projectOk)
 

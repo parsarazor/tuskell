@@ -1,5 +1,6 @@
 module Eval
   ( EvalResult(..)
+  , EvalStatus(..)
   , OutputPaths(..)
   , RTEnv
   , flatOutputPaths
@@ -42,20 +43,23 @@ data Value
   | VSAT   SAT
   deriving (Eq, Show)
 
+-- Keep the most severe outcome when evaluation continues after a failed check.
+data EvalStatus = Completed | AssertionTimeout | CheckFailed | ExecutionError
+  deriving (Eq, Ord, Show)
+
 data RTEnv = RTEnv
   { rtAlphas       :: M.Map String (S.Set Char)
   , rtVars         :: M.Map String Value
   , rtLogs         :: [String]
-  , rtFailed       :: Bool
-  , rtFailureCount :: Int
-  , rtCheckCount   :: Int
-  , rtTimeoutCount :: Int
+  , rtStatus       :: !EvalStatus
+  , rtCheckCount   :: !Int
+  , rtTimeoutCount :: !Int
   }
 
 data EvalResult = EvalResult
   { erSessionLog   :: String
   , erFailed       :: Bool
-  , erFailureCount :: Int
+  , erStatus       :: EvalStatus
   , erCheckCount   :: Int
   , erTimeoutCount :: Int
   }
@@ -72,10 +76,10 @@ projectOutputPaths :: FilePath -> OutputPaths
 projectOutputPaths outDir = OutputPaths (outDir </> "logs") (outDir </> "images")
 
 emptyRTEnv :: RTEnv
-emptyRTEnv = RTEnv M.empty M.empty [] False 0 0 0
+emptyRTEnv = RTEnv M.empty M.empty [] Completed 0 0
 
 rtEnvFailed :: RTEnv -> Bool
-rtEnvFailed = rtFailed
+rtEnvFailed env = rtStatus env /= Completed
 
 describeRTEnv :: RTEnv -> [String]
 describeRTEnv env =
@@ -242,6 +246,14 @@ markCheck env = env { rtCheckCount = rtCheckCount env + 1 }
 markTimeout :: RTEnv -> RTEnv
 markTimeout env = env { rtTimeoutCount = rtTimeoutCount env + 1 }
 
+tmTimedOut :: TMRunResult -> Bool
+tmTimedOut r = case tmrVerdict r of
+  TMTimeout _ -> True
+  _           -> False
+
+recordTM :: TMRunResult -> RTEnv -> RTEnv
+recordTM res env = if tmTimedOut res then markTimeout env else env
+
 describeVal :: Value -> String
 describeVal (VDFA d)   = "DFA (" ++ show (dfaStateCount d) ++ " states)"
 describeVal (VNFA n)   = "NFA (" ++ show (nfaStateCount n) ++ " states)"
@@ -266,8 +278,8 @@ evalProgramWithPaths paths decls = do
   putStrLn $ "[LOG] Combined session log saved to " ++ sessionPath
   return EvalResult
     { erSessionLog = sessionText
-    , erFailed = rtFailed finalEnv
-    , erFailureCount = rtFailureCount finalEnv
+    , erFailed = rtEnvFailed finalEnv
+    , erStatus = rtStatus finalEnv
     , erCheckCount = rtCheckCount finalEnv
     , erTimeoutCount = rtTimeoutCount finalEnv
     }
@@ -276,7 +288,7 @@ evalDeclsFrom :: OutputPaths -> RTEnv -> Program -> IO RTEnv
 evalDeclsFrom paths env decls = do
   createDirectoryIfMissing True (opLogDir paths)
   createDirectoryIfMissing True (opImageDir paths)
-  foldM (stepDecl paths) (env { rtFailed = False }) decls
+  foldM (stepDecl paths) (env { rtStatus = Completed, rtCheckCount = 0, rtTimeoutCount = 0 }) decls
 
 stepDecl :: OutputPaths -> RTEnv -> Decl -> IO RTEnv
 stepDecl _ env (DImport _ _) = return env
@@ -330,13 +342,13 @@ stepDecl paths env (DRun ln expr inp mLim) = do
   case v of
     VMealy m -> case mealyRun m inp of
       Right o -> emitLine ("[RUN]  line " ++ show ln ++ ": " ++ lbl ++ "(" ++ show inp ++ ") => " ++ show o) env
-      Left e  -> emitFail ln ("[RUN ERROR] " ++ lbl ++ "(" ++ show inp ++ ") => " ++ e) env
+      Left e  -> emitError ln ("[RUN ERROR] " ++ lbl ++ "(" ++ show inp ++ ") => " ++ e) env
     VTM tm ->
       let res = runTM lim tm inp
       in emitLine ("[RUN]  line " ++ show ln ++ ": " ++ lbl ++ "(" ++ show inp ++ ") => "
                    ++ show (tmrVerdict res) ++ " | tape=" ++ show (tmrFinalTape res)
                    ++ " (steps=" ++ show (tmrSteps res) ++ ", cells=" ++ show (tmrCellsUsed res) ++ ")")
-                   (case tmrVerdict res of TMTimeout _ -> markTimeout env; _ -> env)
+                   (recordTM res env)
     _ -> stepDecl paths env (DTest ln expr inp Nothing mLim)
 
 stepDecl _ env0 (DTest ln expr inp mExp mLim) = do
@@ -355,7 +367,7 @@ stepDecl _ env0 (DTest ln expr inp mExp mLim) = do
                 ++ " => " ++ if nfaAccepts n inp then "ACCEPT" else "REJECT") env
     VMealy m ->
       case mealyRun m inp of
-        Left err -> emitFail ln ("[TEST FAIL] " ++ lbl ++ " => " ++ err) env
+        Left err -> emitError ln ("[TEST ERROR] " ++ lbl ++ " => " ++ err) env
         Right o  -> case mExp of
           Nothing -> emitLine ("[TEST] line " ++ show ln ++ ": " ++ lbl ++ "(" ++ show inp ++ ") => " ++ show o) env
           Just ex | o == ex   -> emitLine ("[TEST PASS] line " ++ show ln ++ ": " ++ lbl ++ "(" ++ show inp ++ ") == " ++ show ex) env
@@ -380,8 +392,8 @@ stepDecl _ env0 (DTest ln expr inp mExp mLim) = do
       in emitLine ("[TEST] line " ++ show ln ++ ": " ++ lbl ++ " (TM) on " ++ show inp
                    ++ " => " ++ verdict ++ " (steps=" ++ show (tmrSteps res)
                    ++ ", cells=" ++ show (tmrCellsUsed res) ++ ")")
-                   (case tmrVerdict res of TMTimeout _ -> markTimeout env; _ -> env)
-    _ -> emitFail ln ("[TEST ERROR] cannot run 'test' on " ++ describeVal v) env
+                   (recordTM res env)
+    _ -> emitError ln ("[TEST ERROR] cannot run 'test' on " ++ describeVal v) env
 
 stepDecl _ env0 (DAssert ln akind) =
   let env = markCheck env0
@@ -456,7 +468,7 @@ stepDecl paths env (DDraw _ expr mCustom) = do
 stepDecl paths env (DTrace ln expr inp mLogPath mLim) =
   case mLogPath of
     Just p | isAbsolute p || ".." `elem` splitDirectories p ->
-      emitFail ln ("[TRACE ERROR] trace path " ++ show p ++ " must stay within output directory") env
+      emitError ln ("[TRACE ERROR] trace path " ++ show p ++ " must stay within output directory") env
     _ -> do
       let v          = evalExpr env expr
           lbl        = exprLabel expr
@@ -471,7 +483,7 @@ stepDecl paths env (DTrace ln expr inp mLogPath mLim) =
       hasLogSymlink <- anySymlinkPrefix (opLogDir paths) relParts
       hasImgSymlink <- anySymlinkPrefix (opImageDir paths) relParts
       if hasLogSymlink || hasImgSymlink
-        then emitFail ln ("[TRACE ERROR] trace path " ++ show relPath ++ " traverses a symbolic link") env
+        then emitError ln ("[TRACE ERROR] trace path " ++ show relPath ++ " traverses a symbolic link") env
         else do
           createDirectoryIfMissing True (takeDirectory logFile)
           createDirectoryIfMissing True (takeDirectory graphBase)
@@ -508,14 +520,14 @@ stepDecl paths env (DTrace ln expr inp mLogPath mLim) =
                   verd = if pdaTimedOut res then "TIMEOUT" else if pdaAccepted res then "ACCEPT" else "REJECT"
               writeFile logFile lt
               gRes <- exportGraph graphBase (pdaToDot (lbl ++ " [trace: " ++ inp ++ "]") (pdaVisitedNodes res) (pdaVisitedEdges res) p)
-              finishTrace lbl inp verd logFile gRes lt env
+              finishTrace lbl inp verd logFile gRes lt (if pdaTimedOut res then markTimeout env else env)
             VTM tm -> do
               let res  = runTM lim tm inp
                   lt   = formatTMTraceLog lbl tm inp res
                   verd = show (tmrVerdict res)
               writeFile logFile lt
               gRes <- exportGraph graphBase (tmToDot (lbl ++ " [trace: " ++ inp ++ "]") (tmrVisitedNodes res) (tmrVisitedEdges res) tm)
-              finishTrace lbl inp verd logFile gRes lt env
+              finishTrace lbl inp verd logFile gRes lt (recordTM res env)
             _ -> emitLine ("[TRACE] unsupported type for " ++ lbl) env
 
 stepDecl _ env (DToRegex ln expr) = do
@@ -583,47 +595,51 @@ stepDecl paths env (DProfile _ expr inputs mLim) = do
   let v    = evalExpr env expr
       lbl  = exprLabel expr
       lim  = fromMaybe defaultStepLimit mLim
-      (kind, rows) = case v of
+      (kind, samples) = case v of
         VTM tm ->
           ( "TM"
           , [ let r = runTMProfile lim tm s
                   vd = case tmrVerdict r of TMAccept -> "ACCEPT"; TMReject -> "REJECT"; TMTimeout _ -> "TIMEOUT"
-              in (s, length s, vd, tmrSteps r, tmrCellsUsed r)
+              in (tmTimedOut r, (s, length s, vd, tmrSteps r, tmrCellsUsed r))
             | s <- inputs ]
           )
         VPDA p ->
           ( "PDA"
           , [ let r = runPDA lim p s
                   vd = if pdaTimedOut r then "TIMEOUT" else if pdaAccepted r then "ACCEPT" else "REJECT"
-              in (s, length s, vd, pdaConfigsUsed r, pdaMaxStack r)
+              in (pdaTimedOut r, (s, length s, vd, pdaConfigsUsed r, pdaMaxStack r))
             | s <- inputs ]
           )
         VDFA d ->
           ( "DFA"
-          , [ (s, length s, if dfaAccepts d s then "ACCEPT" else "REJECT", length s, 1)
+          , [ (False, (s, length s, if dfaAccepts d s then "ACCEPT" else "REJECT", length s, 1))
             | s <- inputs ]
           )
         VNFA n ->
           ( "NFA"
-          , [ (s, length s, if nfaAccepts n s then "ACCEPT" else "REJECT", length s, nfaStateCount n)
+          , [ (False, (s, length s, if nfaAccepts n s then "ACCEPT" else "REJECT", length s, nfaStateCount n))
             | s <- inputs ]
           )
         _ -> ("OTHER", [])
-      lt = formatProfileLog lbl kind rows
+      lt = formatProfileLog lbl kind (map snd samples)
+      timeouts = length (filter fst samples)
       lf = opLogDir paths </> (sanitize lbl ++ "_profile.log")
   writeFile lf lt
   putStrLn $ "[PROFILE] " ++ lbl ++ " (" ++ kind ++ ") saved to " ++ lf
   putStr lt
-  return (logLine lt env)
+  return (logLine lt env { rtTimeoutCount = rtTimeoutCount env + timeouts })
 
 emitLine :: String -> RTEnv -> IO RTEnv
 emitLine msg env = putStrLn msg >> return (logLine msg env)
 
-emitFail :: Line -> String -> RTEnv -> IO RTEnv
-emitFail pos msg env = emitLine (formatAt pos msg) (env { rtFailed = True, rtFailureCount = rtFailureCount env + 1 })
+emitStatus :: EvalStatus -> Line -> String -> RTEnv -> IO RTEnv
+emitStatus status pos msg env =
+  emitLine (formatAt pos msg) (env { rtStatus = max status (rtStatus env) })
 
-emitInconclusive :: Line -> String -> RTEnv -> IO RTEnv
-emitInconclusive pos msg env = emitLine (formatAt pos msg) (markTimeout env { rtFailed = True })
+emitFail, emitError, emitInconclusive :: Line -> String -> RTEnv -> IO RTEnv
+emitFail = emitStatus CheckFailed
+emitError = emitStatus ExecutionError
+emitInconclusive pos msg = emitStatus AssertionTimeout pos msg . markTimeout
 
 drawDot :: String -> FilePath -> String -> RTEnv -> IO RTEnv
 drawDot lbl basePath dotSrc env = do

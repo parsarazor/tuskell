@@ -267,59 +267,59 @@ resolveDecls observe keepAll baseDir stack loaded decls = go loaded [] decls
       | keepAll || isDefinitionDecl d = go seen (d : acc) rest
       | otherwise                     = go seen acc rest
 
-data CompileRunResult = CompileRunResult
-  { crrOk         :: Bool
-  , crrEvalResult :: Maybe EvalResult
-  }
+data CompileRunResult = CompileFailed | Checked | Executed EvalResult
 
 compileAndRunFile :: FilePath -> OutputPaths -> Bool -> Bool -> Bool -> IO Bool
 compileAndRunFile = compileAndRunFileWithObserver (const (return ()))
 
 compileAndRunFileWithObserver :: ImportObserver -> FilePath -> OutputPaths -> Bool -> Bool -> Bool -> IO Bool
-compileAndRunFileWithObserver observe srcPath outPaths dumpTokens dumpAST checkOnly =
-  crrOk <$> compileAndRunFileDetailed observe srcPath outPaths dumpTokens dumpAST checkOnly
+compileAndRunFileWithObserver observe srcPath outPaths dumpTokens dumpAST checkOnly = do
+  result <- compileAndRunFileDetailed observe srcPath outPaths dumpTokens dumpAST checkOnly
+  return $ case result of
+    CompileFailed -> False
+    Checked       -> True
+    Executed res  -> not (erFailed res)
 
 compileAndRunFileDetailed :: ImportObserver -> FilePath -> OutputPaths -> Bool -> Bool -> Bool -> IO CompileRunResult
 compileAndRunFileDetailed observe srcPath outPaths dumpTokens dumpAST checkOnly = do
-  let compileFailed = CompileRunResult False Nothing
   srcRes <- try (do s <- readFile srcPath; _ <- evaluate (length s); return s) :: IO (Either IOException String)
   case srcRes of
     Left ex -> do
       hPutStrLn stderr (formatAt (SourcePos srcPath 1 1 "") ("I/O error reading file: " ++ sanitizeDisplay (show ex)))
-      return compileFailed
+      return CompileFailed
     Right src -> do
       putStrLn $ "=== Tuskell Compiler: " ++ sanitizeDisplay srcPath ++ " ==="
       case tokenizeFile srcPath src of
-        Left err -> hPutStrLn stderr err >> return compileFailed
+        Left err -> hPutStrLn stderr err >> return CompileFailed
         Right tokens -> do
           when dumpTokens $ do
             putStrLn "--- TOKENS ---"
             mapM_ print tokens
           case parseProgram tokens of
-            Left err -> hPutStrLn stderr err >> return compileFailed
+            Left err -> hPutStrLn stderr err >> return CompileFailed
             Right rawAst -> do
               when dumpAST $ do
                 putStrLn "--- AST ---"
                 mapM_ print rawAst
               impRes <- resolveImportsObserved observe srcPath rawAst
               case impRes of
-                Left err -> hPutStrLn stderr err >> return compileFailed
+                Left err -> hPutStrLn stderr err >> return CompileFailed
                 Right ast -> do
                   let diags = checkProgram ast
                   mapM_ (putStrLn . formatDiagnostic) diags
                   if hasErrors diags
                     then do
                       hPutStrLn stderr "Compilation aborted due to semantic / type / undecidability errors."
-                      return compileFailed
+                      return CompileFailed
                     else if checkOnly
                       then do
                         putStrLn "Semantic, type & decidability checks passed with 0 errors."
-                        return (CompileRunResult True Nothing)
+                        return Checked
                       else do
                         evalRes <- try (evalProgramWithPaths outPaths ast) :: IO (Either IOException EvalResult)
                         case evalRes of
-                          Left ex -> hPutStrLn stderr ("I/O error during execution: " ++ show ex) >> return compileFailed
-                          Right res -> return (CompileRunResult (not (erFailed res)) (Just res))
+                          Left ex -> hPutStrLn stderr ("I/O error during execution: " ++ show ex) >> return CompileFailed
+                          Right res -> return (Executed res)
 
 runProject :: FilePath -> Bool -> IO Bool
 runProject root checkOnly = do
@@ -334,11 +334,16 @@ runProject root checkOnly = do
             }
       compileAndRunFile entryPath outPaths False False checkOnly
 
-data ProjectTestOutcome
-  = ProjectTestPass
-  | ProjectTestFail
-  | ProjectTestInconclusive String
-  deriving (Eq, Show)
+data ProjectTestOutcome = Passed | Failed | TestError | Inconclusive | Unverified
+  deriving (Eq)
+
+testOutcome :: EvalResult -> ProjectTestOutcome
+testOutcome res
+  | erStatus res == ExecutionError = TestError
+  | erStatus res == CheckFailed    = Failed
+  | erTimeoutCount res > 0         = Inconclusive
+  | erCheckCount res == 0          = Unverified
+  | otherwise                      = Passed
 
 testProject :: FilePath -> IO Bool
 testProject root = do
@@ -362,20 +367,13 @@ testProject root = do
             else do
               putStrLn $ "=== Running " ++ show (length tskFiles) ++ " Tuskell test file(s) in " ++ pcName cfg ++ " ==="
               results <- mapM (runOneTest cfg) tskFiles
-              let outcomes = map fst results
-                  totalChecks = sum (map snd results)
-                  passed = length (filter (== ProjectTestPass) outcomes)
-                  failed = length (filter (== ProjectTestFail) outcomes)
-                  inconclusive = length outcomes - passed - failed
-                  checkWord = if totalChecks == 1 then "check" else "checks"
-              putStrLn $ "\nProject tests: " ++ show passed ++ " passed, "
-                ++ show failed ++ " failed, " ++ show inconclusive
-                ++ " inconclusive; " ++ show totalChecks ++ " verifiable "
-                ++ checkWord ++ "."
-              if totalChecks == 0 && failed == 0
-                then hPutStrLn stderr "No verifiable checks found in the test suite. Add assert statements or Mealy tests with expected output (-> \"...\")."
-                else return ()
-              return (failed == 0 && inconclusive == 0 && totalChecks > 0)
+              let count outcome = show (length (filter (== outcome) results))
+                  errors = length (filter (== TestError) results)
+              putStrLn $ "\nProject tests: " ++ count Passed ++ " passed, "
+                ++ count Failed ++ " failed, " ++ show errors
+                ++ (if errors == 1 then " error, " else " errors, ")
+                ++ count Inconclusive ++ " inconclusive, " ++ count Unverified ++ " unverified."
+              return (all (== Passed) results)
   where
     runOneTest cfg f = do
       let name = takeBaseName f
@@ -384,27 +382,17 @@ testProject root = do
             , opImageDir = pcRoot cfg </> pcImagesDir cfg </> "tests" </> name
             }
       res <- compileAndRunFileDetailed (const (return ())) f outPaths False False False
-      let evalRes = crrEvalResult res
-          checks = maybe 0 erCheckCount evalRes
-          timeouts = maybe 0 erTimeoutCount evalRes
-          timeoutReason =
-            show timeouts ++ " timeout" ++ (if timeouts == 1 then "" else "s")
-            ++ "; timeout means membership could not be verified"
-          noCheckReason =
-            "no verifiable checks; add assert statements or Mealy tests with expected output (-> \"...\")"
-          (outcome, suffix) = case evalRes of
-            Nothing -> (ProjectTestFail, "")
-            Just er
-              | erFailureCount er > 0 -> (ProjectTestFail, "")
-              | erTimeoutCount er > 0 -> (ProjectTestInconclusive timeoutReason, " (" ++ timeoutReason ++ ")")
-              | checks == 0 -> (ProjectTestInconclusive noCheckReason, " (" ++ noCheckReason ++ ")")
-              | otherwise -> (ProjectTestPass, " (" ++ show checks ++ " verifiable check" ++ (if checks == 1 then "" else "s") ++ ")")
-          tag = case outcome of
-            ProjectTestPass -> "[PASS] "
-            ProjectTestFail -> "[FAIL] "
-            ProjectTestInconclusive _ -> "[INCONCLUSIVE] "
-      putStrLn $ tag ++ f ++ suffix
-      return (outcome, checks)
+      let outcome = case res of
+            Executed er -> testOutcome er
+            _ -> TestError
+          path = sanitizeDisplay f
+      putStrLn $ case outcome of
+        Passed       -> "[PASS] " ++ path
+        Failed       -> "[FAIL] " ++ path
+        TestError    -> "[ERROR] " ++ path
+        Inconclusive -> "[INCONCLUSIVE] " ++ path ++ " (PDA or TM timed out)"
+        Unverified   -> "[UNVERIFIED] " ++ path ++ " (no checks; add an assertion or a Mealy test with expected output)"
+      return outcome
 
 trim :: String -> String
 trim = dropWhile isSpace . reverse . dropWhile isSpace . reverse

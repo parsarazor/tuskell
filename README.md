@@ -176,7 +176,20 @@ my_automata/
     └── images/       # Graphviz .dot and .png diagrams
 ```
 
-`tuskell test` treats `assert` statements and Mealy `test ... -> "output"` expectations as verifiable checks. Plain `test` and `run` remain exploratory: their ACCEPT/REJECT/TIMEOUT output is informational and does not by itself make a file pass. A test file passes only when it contains at least one verifiable check, every check succeeds, and no membership evaluation times out. A PDA/TM timeout is inconclusive (not a rejection), so the file and suite exit non-zero even if other assertions passed. Suites with no `.tsk` files, no verifiable checks, or purely exploratory files are also non-zero rather than reported as verified passes.
+**Using `tuskell test` in CI:** the summary counts files, not assertions. The command exits
+zero only if it finds at least one `.tsk` file and every file passes.
+
+| File result | Meaning |
+|---|---|
+| `PASS` | At least one `assert` or Mealy `test ... -> "output"` ran, all checks passed, and nothing timed out. |
+| `FAIL` | An assertion or expected output was wrong. |
+| `ERROR` | The file could not compile or run successfully. |
+| `INCONCLUSIVE` | A PDA or TM timed out, even if other checks passed. A timeout is **not** rejection. |
+| `UNVERIFIED` | No checks ran. Plain `test` and `run` show results but do not verify them. |
+
+For exploration, run a file directly: `tuskell tests/basic.tsk`. A timeout in a plain
+`test` or `run` then prints the result without failing the command. An assertion that
+times out still exits nonzero.
 
 ### C. Single `.tsk` File
 ```bash
