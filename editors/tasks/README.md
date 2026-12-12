@@ -26,7 +26,8 @@ internally is a boot library that ships with GHC itself).
 - It polls (every 300 ms) the modification times of those source files only —
   compiler output under `out/` is never watched, so generated artifacts
   cannot trigger recheck loops. Modification times are recorded before each
-  file is read, so edits racing a check round are never missed.
+  file is read during a check round. Note that detection relies on mtimes:
+  a write that preserves the modification time cannot be detected.
 - Each round is bracketed by marker lines (`>>> tuskell watch: checking` /
   `<<< tuskell watch: check complete`). VS Code uses these to clear the
   previous round's diagnostics, so a successful check clears the Problems

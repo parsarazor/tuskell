@@ -3,7 +3,6 @@ module Project
   , initProject
   , loadProjectConfig
   , resolveImports
-  , resolveImportsObserved
   , resolveImportsFromDir
   , compileAndRunFile
   , compileAndRunFileWithObserver
@@ -276,10 +275,10 @@ compileAndRunFileWithObserver observe srcPath outPaths dumpTokens dumpAST checkO
   srcRes <- try (do s <- readFile srcPath; _ <- evaluate (length s); return s) :: IO (Either IOException String)
   case srcRes of
     Left ex -> do
-      hPutStrLn stderr ("I/O error reading '" ++ srcPath ++ "': " ++ show ex)
+      hPutStrLn stderr (formatAt (SourcePos srcPath 1 1 "") ("I/O error reading file: " ++ sanitizeDisplay (show ex)))
       return False
     Right src -> do
-      putStrLn $ "=== Tuskell Compiler: " ++ srcPath ++ " ==="
+      putStrLn $ "=== Tuskell Compiler: " ++ sanitizeDisplay srcPath ++ " ==="
       case tokenizeFile srcPath src of
         Left err -> hPutStrLn stderr err >> return False
         Right tokens -> do

@@ -22,7 +22,7 @@ import GHC.IO.Encoding (setFileSystemEncoding, setLocaleEncoding, utf8)
 import System.CPUTime (getCPUTime)
 import System.Directory (canonicalizePath, createDirectory, createDirectoryLink, createFileLink, doesFileExist, getTemporaryDirectory, removeDirectoryRecursive)
 import System.Exit (exitFailure, exitSuccess)
-import System.FilePath (takeDirectory, (</>))
+import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr)
 
 type TestResult = Either String ()
@@ -830,38 +830,45 @@ testWatchObserverDeps = bracket createUniqueTempDir removeDirectoryRecursive $ \
   let mainF = baseDir </> "main.tsk"
       subD  = baseDir </> "sub dir"
       libF  = subD </> "lib.tsk"
-      escF  = baseDir </> "esc\\name.tsk"
+      escF  = baseDir </> "esc name.tsk"
       deepF = baseDir </> "deep.tsk"
+      missF = baseDir </> "missing.tsk"
       outD  = baseDir </> "out"
   createDirectory subD
-  -- deep chain: lib.tsk imports deep.tsk without whitespace after the keyword
-  writeFile deepF "alphabet Bin = 0 1\ndfa D : Bin\n  start accept state q0 0->q0\n"
+  writeFile deepF "alphabet Bin = 0 1\ndfa D : Bin\n  start accept state q0 0->q0 1->q1\n  state q1 0->q1 1->q0\n"
   writeFile libF "import\"../deep.tsk\"\n"
   writeFile escF "alphabet A2 = a\n"
-  -- main imports: a spaced path, an escaped-backslash path, and a missing file
+  -- main imports: a spaced path, an escaped-space path, and a missing file
   writeFile mainF $ unlines
     [ "import \"sub dir/lib.tsk\""
-    , "import\"esc\\\\name.tsk\""
+    , "import\"esc\\ name.tsk\""
     , "import \"missing.tsk\""
     ]
   observedRef <- newIORef []
   let observe p = modifyIORef' observedRef (p :)
-  _ <- compileAndRunFileWithObserver observe mainF (flatOutputPaths outD) False False True
+  okBefore <- compileAndRunFileWithObserver observe mainF (flatOutputPaths outD) False False True
   observed <- readIORef observedRef
   canonLib  <- canonicalizePath libF
   canonEsc  <- canonicalizePath escF
   canonDeep <- canonicalizePath deepF
-  -- canonicalize existing observed paths for comparison (observer paths are
-  -- resolver-joined and may contain non-canonical segments)
   canonObserved <- fmap concat $ mapM (\p -> do
     e <- doesFileExist p
     if e then do
       r <- try (canonicalizePath p) :: IO (Either IOException FilePath)
       return (either (const []) (:[]) r)
     else return []) observed
+  -- recovery: create the missing file and re-check with a fresh observer
+  writeFile missF "alphabet A3 = b\n"
+  observed2Ref <- newIORef []
+  okAfter <- compileAndRunFileWithObserver (modifyIORef' observed2Ref . (:)) mainF (flatOutputPaths outD) False False True
+  observed2 <- readIORef observed2Ref
   return $ do
+    assertBool "check fails while import missing" (not okBefore)
+    assertBool ("exactly one observation per import edge (4 expected): " ++ show observed)
+      (length observed == 4)
     assertBool ("spaced-path import observed: " ++ show observed) (canonLib `elem` canonObserved)
-    assertBool "escaped-path import observed" (canonEsc `elem` canonObserved)
+    assertBool "escaped-space import observed" (canonEsc `elem` canonObserved)
     assertBool "transitive no-whitespace import observed" (canonDeep `elem` canonObserved)
     assertBool "missing import observed for recovery" (any ("missing.tsk" `isSuffixOf`) observed)
-    assertBool "observer fires before read: exactly-once per import edge" True
+    assertBool "check succeeds after missing file created" okAfter
+    assertBool "recheck observes all four imports" (length observed2 == 4)
