@@ -700,6 +700,10 @@ testSourceLocations = bracket createUniqueTempDir removeDirectoryRecursive $ \di
     expectError "nested.tsk:1:1: Import error" missing
     expectError "<repl>:1:10: Lexer error" (tokenizeFile "<repl>" "\"a\\\"b\"   @")
     expectError "<repl>:2:3: Lexer error" (tokenizeFile "<repl>" "# comment\nε @")
+    case tokenizeFile "bad\ESC.tsk" "let X = , // \ESC\BEL" >>= parseProgram of
+      Left err -> assertBool "diagnostics must not print raw terminal controls"
+        (not (any (`elem` "\ESC\BEL") err) && "bad?.tsk:1:9:" `isInfixOf` err)
+      Right _ -> Left "expected a syntax error"
 
 testImportsAndCycles :: IO TestResult
 testImportsAndCycles = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDir -> do

@@ -15,6 +15,8 @@ module AST
   , exprLabel
   ) where
 
+import Data.Char (isPrint)
+
 data Line = SourcePos
   { sourcePath :: FilePath
   , sourceRow :: !Int
@@ -28,9 +30,12 @@ instance Show Line where
 
 formatAt :: Line -> String -> String
 formatAt (SourcePos path row col text) msg =
-  path ++ ":" ++ show row ++ ":" ++ show col ++ ": " ++ msg
-  ++ "\n  " ++ text ++ "\n  " ++ map pad (take (col - 1) text) ++ "^"
+  map printable path ++ ":" ++ show row ++ ":" ++ show col ++ ": " ++ map printable msg
+  ++ "\n  " ++ map excerpt text ++ "\n  " ++ map pad (take (col - 1) text) ++ "^"
   where
+    printable c = if isPrint c then c else '?'
+    excerpt '\t' = '\t'
+    excerpt c = printable c
     pad '\t' = '\t'
     pad _    = ' '
 
