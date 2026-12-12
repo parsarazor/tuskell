@@ -233,25 +233,20 @@ testProductDiffAlpha = return $ do
 testDFASubsetDiffAlpha :: IO TestResult
 testDFASubsetDiffAlpha = return $ do
   let dA = DFA (S.singleton 'a') 0 (S.singleton 0) (M.singleton (0, 'a') 0) (M.singleton 0 "qa") Nothing
-      dB = DFA (S.singleton 'b') 0 (S.singleton 0) (M.singleton (0, 'b') 0) (M.singleton 0 "qb") Nothing
-      unionAlpha = S.fromList "ab"
-      completeOnUnion d = dfaComplete d { dAlpha = unionAlpha }
-      checkSubset label left right = case dfaSubset left right of
-        Right () -> Left (label ++ ": expected a subset counterexample")
-        Left witness -> do
-          assertBool (label ++ ": witness must be non-empty") (not (null witness))
-          assertBool (label ++ ": left machine must accept replayed witness")
-            (dfaAccepts (completeOnUnion left) witness)
-          assertBool (label ++ ": right machine must reject replayed witness")
-            (not (dfaAccepts (completeOnUnion right) witness))
-  checkSubset "a-machine subset b-machine" dA dB
-  checkSubset "b-machine subset a-machine" dB dA
+      dAB = dA { dAlpha = S.fromList "ab", dTrans = M.insert (0, 'b') 0 (dTrans dA) }
+  assertEq "a* is a subset of (a|b)*" (Right ()) (dfaSubset dA dAB)
+  case dfaSubset dAB dA of
+    Right () -> Left "expected a subset counterexample"
+    Left witness -> do
+      assertEq "shortest witness" "b" witness
+      assertBool "left accepts" (dfaAccepts dAB witness)
+      assertBool "right rejects" (not (dfaAccepts dA witness))
 
 testMealyEquivDiffAlpha :: IO TestResult
 testMealyEquivDiffAlpha = return $ do
   let names = M.singleton 0 "q0"
       mA = Mealy (S.singleton 'a') (S.singleton 'x') 0 (M.singleton (0, 'a') ("x", 0)) names
-      mB = Mealy (S.singleton 'b') (S.singleton 'x') 0 (M.singleton (0, 'b') ("x", 0)) names
+      mAB = mA { mInAlpha = S.fromList "ab", mTrans = M.insert (0, 'b') ("x", 0) (mTrans mA) }
       mY = Mealy (S.singleton 'a') (S.singleton 'y') 0 (M.singleton (0, 'a') ("y", 0)) names
       checkWitness label left right = case mealyEquivalent left right of
         Right () -> Left (label ++ ": expected an inequivalence witness")
@@ -259,8 +254,8 @@ testMealyEquivDiffAlpha = return $ do
           assertBool (label ++ ": witness must be non-empty") (not (null witness))
           assertBool (label ++ ": replayed witness must expose different behavior")
             (mealyRun left witness /= mealyRun right witness)
-  checkWitness "differing input alphabets forward" mA mB
-  checkWitness "differing input alphabets reversed" mB mA
+  checkWitness "differing input alphabets forward" mA mAB
+  checkWitness "differing input alphabets reversed" mAB mA
   checkWitness "different outputs forward" mA mY
   checkWitness "different outputs reversed" mY mA
 
@@ -272,18 +267,19 @@ testPCPDigitLexemes = return $
       assertEq "unquoted digit tile lexemes must be preserved exactly" expected tiles
     Right decls -> Left ("expected one PCP declaration, got " ++ show decls)
   where
-    long = "0000000000000000000000000000000000000123"
-    expected = [("01", "1"), (long, long)]
+    long = replicate 100 '9'
+    expected = [("01", "1"), ("01", "1"), (long, long)]
     src = unlines
       [ "pcp Digits"
       , "  tile 01/1"
+      , "  tile \"01\"/\"1\""
       , "  tile " ++ long ++ "/" ++ long
       ]
 
 testLimitBounds :: IO TestResult
 testLimitBounds = return $ do
   let maxText = show (maxBound :: Int)
-      overflowText = maxText ++ "0"
+      overflowText = show (toInteger (maxBound :: Int) + 1)
       source lim = unlines
         [ "alphabet A = a"
         , "dfa D : A"

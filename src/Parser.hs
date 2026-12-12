@@ -4,7 +4,8 @@ module Parser
 
 import AST
 import Lexer
-import Data.Char (isDigit)
+import Control.Monad (foldM)
+import Data.Char (digitToInt, isDigit)
 
 type ParseResult a = Either String (a, [Token])
 
@@ -38,24 +39,19 @@ expectString desc (Token l k : _) =
 expectString desc [] = Left $ "Syntax error: unexpected end of input, expected " ++ desc
 
 decimalToInt :: String -> Maybe Int
-decimalToInt digits
-  | null digits || not (all isDigit digits) = Nothing
-  | otherwise = go digits (Just 0)
+decimalToInt [] = Nothing
+decimalToInt digits = foldM step 0 digits
   where
-    bound = maxBound :: Int
-    go [] acc = acc
-    go (c : cs) acc = do
-      n <- acc
-      let digit = fromEnum c - fromEnum '0'
-      if n > (bound - digit) `div` 10
-        then Nothing
-        else go cs (Just (n * 10 + digit))
+    step n c
+      | not (isDigit c) || n > (maxBound - digit) `div` 10 = Nothing
+      | otherwise = Just (n * 10 + digit)
+      where digit = digitToInt c
 
 expectInt :: String -> [Token] -> ParseResult (Line, Int)
 expectInt desc (Token l (TInt digits) : ts) =
   case decimalToInt digits of
     Just n  -> Right ((l, n), ts)
-    Nothing -> syntaxError l $ desc ++ " is outside the supported Int range"
+    Nothing -> syntaxError l $ desc ++ " is outside the supported Int range (0 to " ++ show (maxBound :: Int) ++ ")"
 expectInt _ (Token l (TWord [c]) : ts)
   | c >= '0' && c <= '9' = Right ((l, fromEnum c - fromEnum '0'), ts)
 expectInt desc (Token l k : _) =
