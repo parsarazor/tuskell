@@ -28,6 +28,7 @@ tree-sitter test -p .
 tree-sitter parse -p . ../../examples/*.tsk --json-summary
 tree-sitter query ../zed/languages/tuskell/highlights.scm ../../examples/sipser_full_tour.tsk -p . --captures
 tree-sitter query ../zed/languages/tuskell/brackets.scm ../../examples/sipser_full_tour.tsk -p . --captures
+tree-sitter query ../zed/languages/tuskell/overrides.scm ../../examples/sipser_full_tour.tsk -p . --captures
 printf 'run import "0"' >/tmp/tuskell-no-final-newline.tsk
 tree-sitter parse -p . /tmp/tuskell-no-final-newline.tsk
 ```

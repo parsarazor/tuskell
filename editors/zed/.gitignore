@@ -2,3 +2,6 @@
 extension.wasm
 target/
 grammars/
+
+# The root binary ignore also matches this language directory.
+!languages/tuskell/
