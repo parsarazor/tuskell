@@ -702,6 +702,8 @@ testSourceLocations = bracket createUniqueTempDir removeDirectoryRecursive $ \di
     expectError "<repl>:2:3: Lexer error" (tokenizeFile "<repl>" "# comment\nε @")
     expectError "<input>:1:20: Syntax error" (tokenize "let X = // trailing\r\n" >>= parseProgram)
     expectError "<input>:2:11: Syntax error: empty CFG alternative" (tokenize "cfg G\n  S -> a |\n" >>= parseProgram)
+    let joined = "ماشین\x200cحساب\x200d.tsk"
+    expectError (joined ++ ":1:1: Lexer error") (tokenizeFile joined "@")
     case tokenizeFile "bad\ESC.tsk" "let X = , // \ESC\BEL" >>= parseProgram of
       Left err -> assertBool "diagnostics must not print raw terminal controls"
         (not (any (`elem` "\ESC\BEL") err) && "bad?.tsk:1:9:" `isInfixOf` err)

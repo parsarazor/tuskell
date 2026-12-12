@@ -15,7 +15,7 @@ module AST
   , exprLabel
   ) where
 
-import Data.Char (isPrint)
+import Data.Char (isControl)
 
 data Line = SourcePos
   { sourcePath :: FilePath
@@ -33,7 +33,12 @@ formatAt (SourcePos path row col text) msg =
   map printable path ++ ":" ++ show row ++ ":" ++ show col ++ ": " ++ map printable msg
   ++ "\n  " ++ map excerpt text ++ "\n  " ++ map pad (take (col - 1) text) ++ "^"
   where
-    printable c = if isPrint c then c else '?'
+    -- Block terminal controls, line breaks and bidi overrides, not script joiners.
+    printable c
+      | isControl c || c `elem` "\x061c\x200e\x200f" = '?'
+      | c >= '\x2028' && c <= '\x202e' = '?'
+      | c >= '\x2066' && c <= '\x2069' = '?'
+      | otherwise = c
     excerpt '\t' = '\t'
     excerpt c = printable c
     pad '\t' = '\t'
