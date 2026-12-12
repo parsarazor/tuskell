@@ -595,19 +595,21 @@ stepDecl paths env (DProfile _ expr inputs mLim) = do
   let v    = evalExpr env expr
       lbl  = exprLabel expr
       lim  = fromMaybe defaultStepLimit mLim
+      -- A lazy timeout flag would retain each full trace until the final tally.
+      sample timedOut row = timedOut `seq` (timedOut, row)
       (kind, samples) = case v of
         VTM tm ->
           ( "TM"
           , [ let r = runTMProfile lim tm s
                   vd = case tmrVerdict r of TMAccept -> "ACCEPT"; TMReject -> "REJECT"; TMTimeout _ -> "TIMEOUT"
-              in (tmTimedOut r, (s, length s, vd, tmrSteps r, tmrCellsUsed r))
+              in sample (tmTimedOut r) (s, length s, vd, tmrSteps r, tmrCellsUsed r)
             | s <- inputs ]
           )
         VPDA p ->
           ( "PDA"
           , [ let r = runPDA lim p s
                   vd = if pdaTimedOut r then "TIMEOUT" else if pdaAccepted r then "ACCEPT" else "REJECT"
-              in (pdaTimedOut r, (s, length s, vd, pdaConfigsUsed r, pdaMaxStack r))
+              in sample (pdaTimedOut r) (s, length s, vd, pdaConfigsUsed r, pdaMaxStack r)
             | s <- inputs ]
           )
         VDFA d ->
