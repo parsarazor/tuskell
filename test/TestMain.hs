@@ -1,5 +1,6 @@
 module Main (main) where
 
+import AST
 import Automata
 import CFG
 import Decide
@@ -72,6 +73,10 @@ main = do
     , ("Semantic: inclusion direction and mixed-language closure", testMixedLanguages)
     , ("Automata: dfaEquivalent handles differing alphabets in both orders", testDFAEquivDiffAlpha)
     , ("Automata: productDFA handles differing alphabets without Map.! crash", testProductDiffAlpha)
+    , ("Automata: dfaSubset handles differing alphabets in both orders", testDFASubsetDiffAlpha)
+    , ("Automata: mealyEquivalent uses union inputs and replayable witnesses", testMealyEquivDiffAlpha)
+    , ("Lexer/Parser: PCP preserves exact unquoted digit lexemes", testPCPDigitLexemes)
+    , ("Parser: step limits are decoded with Int bounds checking", testLimitBounds)
     , ("Regex: dfaToRegex escapes metacharacters and round-trips", testRegexMetaEscape)
     , ("Regex: empty-set symbol '∅' parses and round-trips", testRegexEmptySet)
     , ("CFG/PDA: to_pda isolates terminals, nonterminals, and '$' sentinel", testCfgToPdaNoCollision)
@@ -223,6 +228,78 @@ testProductDiffAlpha = return $ do
       p  = productDFA (&&) d1 d2
   assertBool "intersection accepts \"aa\"" (dfaAccepts p "aa")
   assertBool "intersection rejects \"ab\"" (not (dfaAccepts p "ab"))
+
+testDFASubsetDiffAlpha :: IO TestResult
+testDFASubsetDiffAlpha = return $ do
+  let dA = DFA (S.singleton 'a') 0 (S.singleton 0) (M.singleton (0, 'a') 0) (M.singleton 0 "qa") Nothing
+      dB = DFA (S.singleton 'b') 0 (S.singleton 0) (M.singleton (0, 'b') 0) (M.singleton 0 "qb") Nothing
+      unionAlpha = S.fromList "ab"
+      completeOnUnion d = dfaComplete d { dAlpha = unionAlpha }
+      checkSubset label left right = case dfaSubset left right of
+        Right () -> Left (label ++ ": expected a subset counterexample")
+        Left witness -> do
+          assertBool (label ++ ": witness must be non-empty") (not (null witness))
+          assertBool (label ++ ": left machine must accept replayed witness")
+            (dfaAccepts (completeOnUnion left) witness)
+          assertBool (label ++ ": right machine must reject replayed witness")
+            (not (dfaAccepts (completeOnUnion right) witness))
+  checkSubset "a-machine subset b-machine" dA dB
+  checkSubset "b-machine subset a-machine" dB dA
+
+testMealyEquivDiffAlpha :: IO TestResult
+testMealyEquivDiffAlpha = return $ do
+  let names = M.singleton 0 "q0"
+      mA = Mealy (S.singleton 'a') (S.singleton 'x') 0 (M.singleton (0, 'a') ("x", 0)) names
+      mB = Mealy (S.singleton 'b') (S.singleton 'x') 0 (M.singleton (0, 'b') ("x", 0)) names
+      mY = Mealy (S.singleton 'a') (S.singleton 'y') 0 (M.singleton (0, 'a') ("y", 0)) names
+      checkWitness label left right = case mealyEquivalent left right of
+        Right () -> Left (label ++ ": expected an inequivalence witness")
+        Left witness -> do
+          assertBool (label ++ ": witness must be non-empty") (not (null witness))
+          assertBool (label ++ ": replayed witness must expose different behavior")
+            (mealyRun left witness /= mealyRun right witness)
+  checkWitness "differing input alphabets forward" mA mB
+  checkWitness "differing input alphabets reversed" mB mA
+  checkWitness "different outputs forward" mA mY
+  checkWitness "different outputs reversed" mY mA
+
+testPCPDigitLexemes :: IO TestResult
+testPCPDigitLexemes = return $
+  case tokenize src >>= parseProgram of
+    Left err -> Left ("unexpected PCP parse error: " ++ err)
+    Right [DPCP _ _ tiles] ->
+      assertEq "unquoted digit tile lexemes must be preserved exactly" expected tiles
+    Right decls -> Left ("expected one PCP declaration, got " ++ show decls)
+  where
+    long = "0000000000000000000000000000000000000123"
+    expected = [("01", "1"), (long, long)]
+    src = unlines
+      [ "pcp Digits"
+      , "  tile 01/1"
+      , "  tile " ++ long ++ "/" ++ long
+      ]
+
+testLimitBounds :: IO TestResult
+testLimitBounds = return $ do
+  let maxText = show (maxBound :: Int)
+      overflowText = maxText ++ "0"
+      source lim = unlines
+        [ "alphabet A = a"
+        , "dfa D : A"
+        , "  start accept q0 a->q0"
+        , "run D \"\" limit " ++ lim
+        ]
+      parseLimit lim = tokenize (source lim) >>= parseProgram
+  case parseLimit maxText of
+    Left err -> Left ("maxBound limit must parse: " ++ err)
+    Right decls ->
+      case [ n | DRun _ _ _ (Just n) <- decls ] of
+        [n] -> assertEq "maxBound limit round-trips" (maxBound :: Int) n
+        _   -> Left "expected one limited run declaration"
+  case parseLimit overflowText of
+    Left err -> assertBool "overflowing limit must mention supported Int range"
+      ("supported Int range" `isInfixOf` err)
+    Right _ -> Left "overflowing limit must be rejected"
 
 testRegexMetaEscape :: IO TestResult
 testRegexMetaEscape = return $ do
