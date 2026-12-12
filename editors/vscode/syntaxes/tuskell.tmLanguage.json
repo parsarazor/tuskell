@@ -8,6 +8,7 @@
     { "include": "#strings" },
     { "include": "#chars" },
     { "include": "#declarations" },
+    { "include": "#assert-contextual" },
     { "include": "#keywords" },
     { "include": "#builtins" },
     { "include": "#constants" },
@@ -29,7 +30,7 @@
     },
     "import": {
       "name": "meta.import.tuskell",
-      "begin": "\\b(import)\\b(?=\\s*\")",
+      "begin": "^[ \\t]*(import)(?=[ \\t]+\")",
       "beginCaptures": {
         "1": { "name": "keyword.control.import.tuskell" }
       },
@@ -38,7 +39,7 @@
         {
           "name": "string.quoted.double.import-path.tuskell",
           "begin": "\"",
-          "end": "\"",
+          "end": "\"|(?=\\n)",
           "patterns": [
             {
               "name": "constant.character.escape.tuskell",
@@ -52,7 +53,7 @@
     "strings": {
       "name": "string.quoted.double.tuskell",
       "begin": "\"",
-      "end": "\"",
+      "end": "\"|(?=\\n)",
       "patterns": [
         {
           "name": "constant.character.escape.tuskell",
@@ -62,37 +63,44 @@
     },
     "chars": {
       "name": "string.quoted.single.tuskell",
-      "match": "'(?:\\\\(?:n|t|\\\\|'|.)|[^'\\\\])'"
+      "match": "'(?:\\\\(?:n|t|\\\\|'|.)|[^'\\\\\\n])'"
     },
     "declarations": {
       "patterns": [
         {
-          "match": "\\b(alphabet|dfa|nfa|mealy|cfg|pda|tm|pcp|sat)\\s+([A-Za-z_$][A-Za-z0-9_$]*)",
+          "match": "(?<![\\p{L}\\p{M}\\p{N}_$])(alphabet|dfa|nfa|mealy|cfg|pda|tm|pcp|sat)(?![\\p{L}\\p{M}\\p{N}_$])([ \\t]+)([\\p{L}\\p{M}_$][\\p{L}\\p{M}\\p{N}_$]*)",
           "captures": {
             "1": { "name": "storage.type.tuskell" },
-            "2": { "name": "entity.name.type.tuskell" }
+            "3": { "name": "entity.name.type.tuskell" }
           }
         },
         {
-          "match": "\\b(let)\\s+([A-Za-z_$][A-Za-z0-9_$]*)",
+          "match": "(?<![\\p{L}\\p{M}\\p{N}_$])(let)(?![\\p{L}\\p{M}\\p{N}_$])([ \\t]+)([\\p{L}\\p{M}_$][\\p{L}\\p{M}\\p{N}_$]*)",
           "captures": {
             "1": { "name": "keyword.control.tuskell" },
-            "2": { "name": "variable.other.definition.tuskell" }
+            "3": { "name": "variable.other.definition.tuskell" }
           }
         },
         {
-          "match": "\\b(regex)\\b",
+          "match": "(?<![\\p{L}\\p{M}\\p{N}_$])(regex)(?![\\p{L}\\p{M}\\p{N}_$])",
           "captures": {
             "1": { "name": "storage.type.tuskell" }
           }
         }
       ]
     },
+    "assert-contextual": {
+      "match": "(?<![\\p{L}\\p{M}\\p{N}_$])(assert)(?![\\p{L}\\p{M}\\p{N}_$])([ \\t]+)(accepts|rejects)(?=[ \\t]*\\()",
+      "captures": {
+        "1": { "name": "keyword.control.tuskell" },
+        "3": { "name": "keyword.control.assert.tuskell" }
+      }
+    },
     "keywords": {
       "patterns": [
         {
           "name": "keyword.control.tuskell",
-          "match": "\\b(start|accept|reject|state|tile|clause|test|run|assert|draw|trace|to|solve|reduce|profile|limit)\\b"
+          "match": "(?<![\\p{L}\\p{M}\\p{N}_$])(start|accept|reject|state|tile|clause|test|run|assert|draw|trace|to|solve|reduce|profile|limit)(?![\\p{L}\\p{M}\\p{N}_$])"
         }
       ]
     },
@@ -100,7 +108,7 @@
       "patterns": [
         {
           "name": "support.function.tuskell",
-          "match": "\\b(equiv|empty|nonempty|subset|infinite|cnf|determinize|minimize|to_regex|to_pda)\\b"
+          "match": "(?<![\\p{L}\\p{M}\\p{N}_$])(equiv|empty|nonempty|subset|infinite|cnf|determinize|minimize|to_regex|to_pda)(?![\\p{L}\\p{M}\\p{N}_$])"
         }
       ]
     },
@@ -108,17 +116,17 @@
       "patterns": [
         {
           "name": "constant.language.tuskell",
-          "match": "\\beps\\b|ε"
+          "match": "(?<![\\p{L}\\p{M}\\p{N}_$])(eps)(?![\\p{L}\\p{M}\\p{N}_$])|ε"
         },
         {
           "name": "constant.character.blank.tuskell",
-          "match": "(?<![A-Za-z0-9_$])_(?![A-Za-z0-9_$])"
+          "match": "(?<![\\p{L}\\p{M}\\p{N}_$])_(?![\\p{L}\\p{M}\\p{N}_$])"
         }
       ]
     },
     "numbers": {
       "name": "constant.numeric.tuskell",
-      "match": "\\b[0-9]+\\b"
+      "match": "(?<![\\p{L}\\p{M}\\p{N}_$])[0-9]+(?![\\p{L}\\p{M}\\p{N}_$])"
     },
     "operators": {
       "patterns": [

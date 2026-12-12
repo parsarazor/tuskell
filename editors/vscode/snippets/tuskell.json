@@ -107,21 +107,21 @@
     "body": [
       "test ${1:Machine} \"${2:input}\""
     ],
-    "description": "Membership test: machine accepts input"
+    "description": "Print whether a machine accepts an input (informational, not an assertion)"
   },
   "Test transducer output": {
     "prefix": "testout",
     "body": [
       "test ${1:MealyMachine} \"${2:input}\" -> \"${3:expected}\""
     ],
-    "description": "Transducer test: input maps to expected output"
+    "description": "Run a transducer on input and compare with the expected output"
   },
   "Assert equivalence": {
     "prefix": "assertequiv",
     "body": [
       "assert equiv(${1:MachineA}, ${2:MachineB})"
     ],
-    "description": "Assert two machines/grammars are equivalent"
+    "description": "Assert two regular machines or regexes are equivalent (undecidable for CFGs and TMs)"
   },
   "Run machine": {
     "prefix": "run",
@@ -164,5 +164,19 @@
       "import \"${1:examples/ch1_times3.tsk}\""
     ],
     "description": "Import declarations from another .tsk file"
+  },
+  "Assert accepts": {
+    "prefix": "assertaccepts",
+    "body": [
+      "assert accepts(${1:Machine}, \"${2:input}\")"
+    ],
+    "description": "Assert a machine accepts the given input (optionally followed by a step limit)"
+  },
+  "Assert rejects": {
+    "prefix": "assertrejects",
+    "body": [
+      "assert rejects(${1:Machine}, \"${2:input}\")"
+    ],
+    "description": "Assert a machine rejects the given input (optionally followed by a step limit)"
   }
 }

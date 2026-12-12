@@ -29,6 +29,9 @@ flowchart LR
 
 ## 1. Install & Build
 
+> **VS Code users:** syntax highlighting and snippets for `.tsk` files live in [`editors/vscode/`](editors/vscode/README.md).
+
+
 ### Prebuilt binaries
 
 When available, download the matching archive from [GitHub Releases](https://github.com/parsarazor/tuskell/releases) and compare its SHA-256 digest with `SHA256SUMS`. Extract it and open a terminal in the extracted folder. No GHC installation is needed to run a binary.
