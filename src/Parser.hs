@@ -4,6 +4,7 @@ module Parser
 
 import AST
 import Lexer
+import Data.Char (isDigit)
 
 type ParseResult a = Either String (a, [Token])
 
@@ -36,8 +37,25 @@ expectString desc (Token l k : _) =
   syntaxError l $ "expected " ++ desc ++ ", got " ++ show k
 expectString desc [] = Left $ "Syntax error: unexpected end of input, expected " ++ desc
 
+decimalToInt :: String -> Maybe Int
+decimalToInt digits
+  | null digits || not (all isDigit digits) = Nothing
+  | otherwise = go digits (Just 0)
+  where
+    bound = maxBound :: Int
+    go [] acc = acc
+    go (c : cs) acc = do
+      n <- acc
+      let digit = fromEnum c - fromEnum '0'
+      if n > (bound - digit) `div` 10
+        then Nothing
+        else go cs (Just (n * 10 + digit))
+
 expectInt :: String -> [Token] -> ParseResult (Line, Int)
-expectInt _ (Token l (TInt n) : ts) = Right ((l, n), ts)
+expectInt desc (Token l (TInt digits) : ts) =
+  case decimalToInt digits of
+    Just n  -> Right ((l, n), ts)
+    Nothing -> syntaxError l $ desc ++ " is outside the supported Int range"
 expectInt _ (Token l (TWord [c]) : ts)
   | c >= '0' && c <= '9' = Right ((l, fromEnum c - fromEnum '0'), ts)
 expectInt desc (Token l k : _) =
@@ -346,7 +364,7 @@ parsePCPHalf :: [Token] -> ParseResult String
 parsePCPHalf (Token _ (TWord w)   : rest) = Right (w, rest)
 parsePCPHalf (Token _ (TString s) : rest) = Right (s, rest)
 parsePCPHalf (Token _ (TChar c)   : rest) = Right ([c], rest)
-parsePCPHalf (Token _ (TInt n)    : rest) = Right (show n, rest)
+parsePCPHalf (Token _ (TInt ds)   : rest) = Right (ds, rest)
 parsePCPHalf (Token l k : _) =
   syntaxError l $ "expected PCP domino string, got " ++ show k
 parsePCPHalf [] = Left "Syntax error: unexpected end of input in PCP tile"

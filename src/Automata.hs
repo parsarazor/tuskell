@@ -536,7 +536,7 @@ dfaEquivalent d1Raw d2Raw =
 
 dfaSubset :: DFA -> DFA -> Either String ()
 dfaSubset d1 d2 =
-  case dfaIsEmpty (productDFA (&&) d1 (complementDFA d2)) of
+  case dfaIsEmpty (productDFA (\inLeft inRight -> inLeft && not inRight) d1 d2) of
     Nothing      -> Right ()
     Just witness -> Left witness
 
@@ -590,7 +590,7 @@ mealyEquivalent :: Mealy -> Mealy -> Either String ()
 mealyEquivalent m1 m2 =
   bfs (Seq.singleton (startPair, "")) (S.singleton startPair)
   where
-    as = S.toList (mInAlpha m1)
+    as = S.toList (S.union (mInAlpha m1) (mInAlpha m2))
     startPair = (mStart m1, mStart m2)
 
     bfs queue vis =
