@@ -29,6 +29,36 @@ flowchart LR
 
 ## 1. Install & Build
 
+### Prebuilt binaries
+
+When available, download the matching archive from [GitHub Releases](https://github.com/parsarazor/tuskell/releases) and compare its SHA-256 digest with `SHA256SUMS`. Extract it and open a terminal in the extracted folder. No GHC installation is needed to run a binary.
+
+| Platform | Archive | Start the REPL |
+|---|---|---|
+| Linux x86-64 (Ubuntu 22.04 build) | `tuskell-linux-x86_64.tar.gz` | `./tuskell` |
+| macOS Apple Silicon | `tuskell-macos-arm64.tar.gz` | `./tuskell` |
+| Windows x86-64 | `tuskell-windows-x86_64.zip` | `.\tuskell.exe` |
+
+Graphviz is optional for PNGs. If your platform has no matching binary, build from source below.
+
+### Try it: debug a binary multiplier
+
+From the extracted folder (or the repository root after `make build`), start the REPL and enter:
+
+```tuskell
+import "examples/ch1_times3.tsk"
+assert equiv(Times9Min, Times3)
+run Times3 "10"
+run Times9Min "10"
+assert equiv(Times9Min, Times9)
+```
+
+The first assertion **should fail**. `Times9` feeds `Times3` into another `Times3` with `>>`, so its minimized form should multiply by nine, not three. Tuskell finds `"10"` as a counterexample. Replay it with the two `run` commands: the outputs are `"11"` and `"10"`. The second bit already differs.
+
+The last assertion checks the correct pair for **all input strings**. To see a complete multiplication, try `trace Times9Min "1010000"`. The bits arrive least significant first: `101` is 5, four trailing zeros flush the carry, and `1011010` is 45. Enter `:quit` to exit.
+
+### Build from source
+
 > **Already have GHC installed?** Skip the OS package-install line below and just run `make build` (or `cabal run tuskell` if you have Cabal).
 
 ### Linux (Debian / Ubuntu)
