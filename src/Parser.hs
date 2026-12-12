@@ -295,27 +295,27 @@ parseCFGRules :: [Token] -> [CFGRuleDecl] -> ParseResult [CFGRuleDecl]
 parseCFGRules ts acc =
   case skipNewlines ts of
     (Token l (TWord lhs) : Token _ TArrow : rest) -> do
-      (alts, rest') <- parseCFGAlts l rest
+      (alts, rest') <- parseCFGAlts rest
       rest'' <- expectLineEnd rest'
       parseCFGRules rest'' (CFGRuleDecl l lhs alts : acc)
     ts' -> Right (acc, ts')
 
-parseCFGAlts :: Line -> [Token] -> ParseResult [[String]]
-parseCFGAlts ln ts = do
-  (first, ts1) <- parseCFGAlt ln ts
+parseCFGAlts :: [Token] -> ParseResult [[String]]
+parseCFGAlts ts = do
+  (first, ts1) <- parseCFGAlt ts
   go ts1 [first]
   where
     go (Token _ TPipe : rest) acc = do
-      (nxt, rest') <- parseCFGAlt ln rest
+      (nxt, rest') <- parseCFGAlt rest
       go rest' (nxt : acc)
     go rest acc = Right (reverse acc, rest)
 
-parseCFGAlt :: Line -> [Token] -> ParseResult [String]
-parseCFGAlt _ (Token _ TEps : rest) = Right ([], rest)
-parseCFGAlt ln ts = do
+parseCFGAlt :: [Token] -> ParseResult [String]
+parseCFGAlt (Token _ TEps : rest) = Right ([], rest)
+parseCFGAlt ts = do
   (syms, rest) <- go ts []
   if null syms
-    then syntaxError ln "empty CFG alternative (use 'eps' for empty string)"
+    then syntaxError (peekLine ts) "empty CFG alternative (use 'eps' for empty string)"
     else Right (reverse syms, rest)
   where
     go (Token _ (TWord w) : rest) acc = go rest (w : acc)
