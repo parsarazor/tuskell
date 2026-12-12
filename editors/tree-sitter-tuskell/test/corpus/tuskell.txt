@@ -1,0 +1,257 @@
+================================================================================
+declarations and nested expressions
+================================================================================
+
+alphabet Bin = 0 1
+mealy Times3 : Bin -> Bin
+let Times9 = minimize((Times3 >> Times3) & !(Times3 . Times3))*
+assert equiv(Times9, minimize(Times9))
+assert nonempty(Times9)
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (statement
+    (alphabet_declaration
+      (identifier)
+      (identifier)
+      (identifier)))
+  (statement
+    (machine_declaration
+      (identifier)
+      (identifier)
+      (identifier)))
+  (statement
+    (let_statement
+      (identifier)
+      (expression
+        (function_call
+          (expression
+            (parenthesized_expression
+              (identifier)
+              (identifier))
+            (parenthesized_expression
+              (identifier)
+              (identifier)))))))
+  (statement
+    (assert_statement
+      (parenthesized_arguments
+        (identifier)
+        (function_call
+          (expression
+            (identifier))))))
+  (statement
+    (assert_statement
+      (parenthesized_arguments
+        (identifier)))))
+
+================================================================================
+statements, transitions, and limits
+================================================================================
+
+dfa EvenOnes : Bin
+  start accept Even   0->Even    1->Odd
+  state Odd           0->Odd     1->Even
+
+test EvenOnes "1010" limit 10
+run EvenOnes "1010" limit 7
+trace EvenOnes "1010" to "trace.log" limit 100
+profile EvenOnes "0" "10" limit 12
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (statement
+    (machine_declaration
+      (identifier)
+      (identifier)))
+  (statement
+    (state_declaration
+      (identifier)
+      (identifier)
+      (identifier)
+      (identifier)
+      (identifier)))
+  (statement
+    (state_declaration
+      (identifier)
+      (identifier)
+      (identifier)
+      (identifier)
+      (identifier)))
+  (statement
+    (test_statement
+      (expression
+        (identifier))
+      (string
+        (string_content))
+      (limit_clause
+        (number))))
+  (statement
+    (run_statement
+      (expression
+        (identifier))
+      (string
+        (string_content))
+      (limit_clause
+        (identifier))))
+  (statement
+    (trace_statement
+      (expression
+        (identifier))
+      (string
+        (string_content))
+      (string
+        (string_content))
+      (limit_clause
+        (number))))
+  (statement
+    (profile_statement
+      (expression
+        (identifier))
+      (string
+        (string_content))
+      (string
+        (string_content))
+      (limit_clause
+        (number)))))
+
+================================================================================
+contextual import and assert words
+================================================================================
+
+import "nested/machine.tsk"
+assert accepts(EvenOnes, "1010") limit 10
+assert rejects(EvenOnes, "101") limit 7
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (statement
+    (import_statement
+      (string
+        (string_content))))
+  (statement
+    (assert_statement
+      (parenthesized_arguments
+        (identifier)
+        (string
+          (string_content)))
+      (limit_clause
+        (number))))
+  (statement
+    (assert_statement
+      (parenthesized_arguments
+        (identifier)
+        (string
+          (string_content)))
+      (limit_clause
+        (identifier)))))
+
+================================================================================
+CFG, PCP, and SAT forms
+================================================================================
+
+cfg Palindrome : AB
+  S -> a S a | b S b | eps
+
+pcp SipserPCP
+  tile b/ca
+  tile "abc"/'c'
+
+sat Sipser3SAT
+  clause x1 | !x2 | x3
+
+solve SipserPCP limit 10
+reduce Sipser3SAT to clique "clique.out"
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (statement
+    (cfg_declaration
+      (identifier)
+      (identifier)))
+  (statement
+    (cfg_rule
+      (identifier)
+      (identifier)
+      (identifier)
+      (identifier)
+      (identifier)
+      (identifier)
+      (identifier)))
+  (statement
+    (pcp_declaration
+      (identifier)))
+  (statement
+    (tile_declaration
+      (identifier)
+      (identifier)))
+  (statement
+    (tile_declaration
+      (string
+        (string_content))
+      (char_literal
+        (char_content))))
+  (statement
+    (sat_declaration
+      (identifier)))
+  (statement
+    (clause_declaration
+      (identifier)
+      (identifier)
+      (identifier)))
+  (statement
+    (solve_statement
+      (identifier)
+      (limit_clause
+        (number))))
+  (statement
+    (reduce_statement
+      (identifier)
+      (identifier)
+      (string
+        (string_content)))))
+
+================================================================================
+unicode identifiers, escapes, and comments
+================================================================================
+
+# hash comment
+alphabet Alphabetπ = 'α' '\n' '\''
+// slash comment
+let Μηχανή = regex Alphaπ "(α|β)*"
+assert accepts(Μηχανή, "α\n\"β")
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (comment)
+  (statement
+    (alphabet_declaration
+      (identifier)
+      (char_literal
+        (char_content))
+      (char_literal
+        (escape_sequence))
+      (char_literal
+        (escape_sequence))))
+  (comment)
+  (statement
+    (let_statement
+      (identifier)
+      (expression
+        (regex_expression
+          (identifier)
+          (string
+            (string_content))))))
+  (statement
+    (assert_statement
+      (parenthesized_arguments
+        (identifier)
+        (string
+          (string_content)
+          (escape_sequence)
+          (escape_sequence)
+          (string_content))))))
