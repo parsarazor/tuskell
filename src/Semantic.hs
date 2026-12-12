@@ -30,7 +30,7 @@ formatDiagnostic d =
   let tag = case diagLevel d of
               DError   -> "[ERROR]"
               DWarning -> "[WARN] "
-  in tag ++ " line " ++ show (diagLine d) ++ ": " ++ diagMsg d
+  in formatAt (diagLine d) (tag ++ " " ++ diagMsg d)
 
 hasErrors :: [Diagnostic] -> Bool
 hasErrors = any (\d -> diagLevel d == DError)

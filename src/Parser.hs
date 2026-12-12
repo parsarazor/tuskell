@@ -11,35 +11,37 @@ skipNewlines :: [Token] -> [Token]
 skipNewlines (Token _ TNewline : ts) = skipNewlines ts
 skipNewlines ts                      = ts
 
-peekLine :: [Token] -> Int
+syntaxError :: Line -> String -> Either String a
+syntaxError pos msg = Left (formatAt pos ("Syntax error: " ++ msg))
+
+peekLine :: [Token] -> Line
 peekLine (Token l _ : _) = l
-peekLine []              = 0
+peekLine []              = SourcePos "<input>" 1 1 ""
 
 expectTok :: Tok -> String -> [Token] -> ParseResult Token
 expectTok expected desc (t@(Token _ k) : ts)
   | k == expected = Right (t, ts)
-  | otherwise     = Left $ "Syntax error at line " ++ show (tokLine t)
-                        ++ ": expected " ++ desc ++ ", got " ++ show k
+  | otherwise     = syntaxError (tokLine t) $ "expected " ++ desc ++ ", got " ++ show k
 expectTok _ desc [] = Left $ "Syntax error: unexpected end of input, expected " ++ desc
 
-expectWord :: String -> [Token] -> ParseResult (Int, String)
+expectWord :: String -> [Token] -> ParseResult (Line, String)
 expectWord _ (Token l (TWord w) : ts) = Right ((l, w), ts)
 expectWord desc (Token l k : _) =
-  Left $ "Syntax error at line " ++ show l ++ ": expected " ++ desc ++ ", got " ++ show k
+  syntaxError l $ "expected " ++ desc ++ ", got " ++ show k
 expectWord desc [] = Left $ "Syntax error: unexpected end of input, expected " ++ desc
 
-expectString :: String -> [Token] -> ParseResult (Int, String)
+expectString :: String -> [Token] -> ParseResult (Line, String)
 expectString _ (Token l (TString s) : ts) = Right ((l, s), ts)
 expectString desc (Token l k : _) =
-  Left $ "Syntax error at line " ++ show l ++ ": expected " ++ desc ++ ", got " ++ show k
+  syntaxError l $ "expected " ++ desc ++ ", got " ++ show k
 expectString desc [] = Left $ "Syntax error: unexpected end of input, expected " ++ desc
 
-expectInt :: String -> [Token] -> ParseResult (Int, Int)
+expectInt :: String -> [Token] -> ParseResult (Line, Int)
 expectInt _ (Token l (TInt n) : ts) = Right ((l, n), ts)
 expectInt _ (Token l (TWord [c]) : ts)
   | c >= '0' && c <= '9' = Right ((l, fromEnum c - fromEnum '0'), ts)
 expectInt desc (Token l k : _) =
-  Left $ "Syntax error at line " ++ show l ++ ": expected " ++ desc ++ ", got " ++ show k
+  syntaxError l $ "expected " ++ desc ++ ", got " ++ show k
 expectInt desc [] = Left $ "Syntax error: unexpected end of input, expected " ++ desc
 
 expectLineEnd :: [Token] -> Either String [Token]
@@ -47,7 +49,7 @@ expectLineEnd (Token _ TNewline : ts) = Right (skipNewlines ts)
 expectLineEnd ts@(Token _ TEOF : _)   = Right ts
 expectLineEnd []                      = Right []
 expectLineEnd (Token l k : _) =
-  Left $ "Syntax error at line " ++ show l ++ ": expected end of line, got " ++ show k
+  syntaxError l $ "expected end of line, got " ++ show k
 
 parseOptionalLimit :: [Token] -> ParseResult (Maybe Int)
 parseOptionalLimit (Token _ TLimit : rest) = do
@@ -86,16 +88,16 @@ parseDecl (Token l TSolve    : ts) = parseSolve l ts
 parseDecl (Token l TReduce   : ts) = parseReduce l ts
 parseDecl (Token l TProfile  : ts) = parseProfile l ts
 parseDecl (Token l k : _) =
-  Left $ "Syntax error at line " ++ show l ++ ": unexpected token " ++ show k ++ " at start of statement"
+  syntaxError l $ "unexpected token " ++ show k ++ " at start of statement"
 parseDecl [] = Left "Syntax error: unexpected end of input"
 
-parseImport :: Int -> [Token] -> ParseResult Decl
+parseImport :: Line -> [Token] -> ParseResult Decl
 parseImport ln ts = do
   ((_, path), ts1) <- expectString "file path after 'import'" ts
   ts2 <- expectLineEnd ts1
   Right (DImport ln path, ts2)
 
-parseAlphabet :: Int -> [Token] -> ParseResult Decl
+parseAlphabet :: Line -> [Token] -> ParseResult Decl
 parseAlphabet ln (Token _ (TWord name) : Token _ TEq : ts) = do
   (syms, rest) <- parseAlphaSymbols ln ts
   rest' <- expectLineEnd rest
@@ -105,22 +107,22 @@ parseAlphabet ln ts = do
   rest' <- expectLineEnd rest
   Right (DAlphabet ln Nothing syms, rest')
 
-parseAlphaSymbols :: Int -> [Token] -> ParseResult [Char]
+parseAlphaSymbols :: Line -> [Token] -> ParseResult [Char]
 parseAlphaSymbols ln ts = do
   (syms, rest) <- go ts []
   if null syms
-    then Left $ "Syntax error at line " ++ show ln ++ ": alphabet must declare at least one symbol"
+    then syntaxError ln "alphabet must declare at least one symbol"
     else Right (reverse syms, rest)
   where
     go toks acc = case toks of
       (Token _ (TChar c)   : rest) -> go rest (c : acc)
       (Token _ (TWord [c]) : rest) -> go rest (c : acc)
       (Token l (TWord w)   : _) ->
-        Left $ "Syntax error at line " ++ show l ++ ": alphabet symbol '" ++ w ++ "' must be a single character"
+        syntaxError l $ "alphabet symbol '" ++ w ++ "' must be a single character"
       (Token _ TComma : rest) -> go rest acc
       _ -> Right (acc, toks)
 
-parseMachine :: Int -> AutoKind -> [Token] -> ParseResult Decl
+parseMachine :: Line -> AutoKind -> [Token] -> ParseResult Decl
 parseMachine ln kind ts = do
   ((_, mname), ts1) <- expectWord "machine name" ts
   (mInAlpha, mOutAlpha, ts2) <- case ts1 of
@@ -138,7 +140,7 @@ parseMachine ln kind ts = do
   ts3 <- expectLineEnd ts2
   (states, ts4) <- parseStateList kind ts3 []
   if null states
-    then Left $ "Syntax error at line " ++ show ln ++ ": machine '" ++ mname ++ "' must declare at least one state"
+    then syntaxError ln $ "machine '" ++ mname ++ "' must declare at least one state"
     else Right (DMachine ln kind mname mInAlpha mOutAlpha (reverse states), ts4)
 
 isStateStartTok :: Tok -> Bool
@@ -209,8 +211,8 @@ parsePDATrans ts = do
     (Token _ TEps        : rest) -> Right (Nothing, rest)
     (Token _ (TChar c)   : rest) -> Right (Just [c], rest)
     (Token _ (TWord [c]) : rest) -> Right (Just [c], rest)
-    (Token l (TWord w)   : _)    -> Left $ "Syntax error at line " ++ show l ++ ": PDA pop symbol must be a single character or 'eps', got '" ++ w ++ "' (push strings are split into single-character stack symbols)"
-    (Token l k : _) -> Left $ "Syntax error at line " ++ show l ++ ": expected PDA pop symbol or 'eps', got " ++ show k
+    (Token l (TWord w)   : _)    -> syntaxError l $ "PDA pop symbol must be a single character or 'eps', got '" ++ w ++ "' (push strings are split into single-character stack symbols)"
+    (Token l k : _) -> syntaxError l $ "expected PDA pop symbol or 'eps', got " ++ show k
     []              -> Left "Syntax error: unexpected end of input in PDA transition"
   (_, ts4)      <- expectTok TSlash "'/'" ts3
   (pushStr, ts5) <- parseSymText ts4
@@ -230,7 +232,7 @@ parseTMTrans ts = do
     (Token _ (TWord "L") : rest) -> Right (MLeft, rest)
     (Token _ (TWord "R") : rest) -> Right (MRight, rest)
     (Token _ (TWord "S") : rest) -> Right (MStay, rest)
-    (Token l k : _) -> Left $ "Syntax error at line " ++ show l ++ ": expected TM direction L, R, or S, got " ++ show k
+    (Token l k : _) -> syntaxError l $ "expected TM direction L, R, or S, got " ++ show k
     []              -> Left "Syntax error: unexpected end of input in TM transition"
   (_, ts6)       <- expectTok TArrow "'->'" ts5
   (targets, ts7) <- parseTargetList ts6
@@ -241,18 +243,18 @@ parseInputSym (Token _ TEps        : rest) = Right (Nothing, rest)
 parseInputSym (Token _ (TChar c)   : rest) = Right (Just c, rest)
 parseInputSym (Token _ (TWord [c]) : rest) = Right (Just c, rest)
 parseInputSym (Token l (TWord w)   : _) =
-  Left $ "Syntax error at line " ++ show l ++ ": transition symbol '" ++ w ++ "' must be a single character or 'eps'"
+  syntaxError l $ "transition symbol '" ++ w ++ "' must be a single character or 'eps'"
 parseInputSym (Token l k : _) =
-  Left $ "Syntax error at line " ++ show l ++ ": expected transition symbol, got " ++ show k
+  syntaxError l $ "expected transition symbol, got " ++ show k
 parseInputSym [] = Left "Syntax error: unexpected end of input in transition"
 
 parseSingleCharSym :: String -> [Token] -> ParseResult Char
 parseSingleCharSym _ (Token _ (TChar c)   : rest) = Right (c, rest)
 parseSingleCharSym _ (Token _ (TWord [c]) : rest) = Right (c, rest)
 parseSingleCharSym desc (Token l (TWord w) : _) =
-  Left $ "Syntax error at line " ++ show l ++ ": " ++ desc ++ " '" ++ w ++ "' must be a single character"
+  syntaxError l $ desc ++ " '" ++ w ++ "' must be a single character"
 parseSingleCharSym desc (Token l k : _) =
-  Left $ "Syntax error at line " ++ show l ++ ": expected " ++ desc ++ ", got " ++ show k
+  syntaxError l $ "expected " ++ desc ++ ", got " ++ show k
 parseSingleCharSym desc [] = Left $ "Syntax error: unexpected end of input, expected " ++ desc
 
 parseSymText :: [Token] -> ParseResult String
@@ -261,7 +263,7 @@ parseSymText (Token _ (TChar c)   : rest) = Right ([c], rest)
 parseSymText (Token _ (TString s) : rest) = Right (s, rest)
 parseSymText (Token _ (TWord w)   : rest) = Right (w, rest)
 parseSymText (Token l k : _) =
-  Left $ "Syntax error at line " ++ show l ++ ": expected symbol text after '/', got " ++ show k
+  syntaxError l $ "expected symbol text after '/', got " ++ show k
 parseSymText [] =
   Left "Syntax error: unexpected end of input after '/'"
 
@@ -275,7 +277,7 @@ parseTargetList ts = do
       go rest' (nxt : acc)
     go rest acc = Right (reverse acc, rest)
 
-parseCFG :: Int -> [Token] -> ParseResult Decl
+parseCFG :: Line -> [Token] -> ParseResult Decl
 parseCFG ln ts = do
   ((_, gname), ts1) <- expectWord "CFG name" ts
   (mAlpha, ts2) <- case ts1 of
@@ -286,47 +288,47 @@ parseCFG ln ts = do
   ts3 <- expectLineEnd ts2
   (rules, ts4) <- parseCFGRules ts3 []
   if null rules
-    then Left $ "Syntax error at line " ++ show ln ++ ": CFG '" ++ gname ++ "' must declare at least one rule"
+    then syntaxError ln $ "CFG '" ++ gname ++ "' must declare at least one rule"
     else Right (DCFG ln gname mAlpha (reverse rules), ts4)
 
 parseCFGRules :: [Token] -> [CFGRuleDecl] -> ParseResult [CFGRuleDecl]
 parseCFGRules ts acc =
   case skipNewlines ts of
     (Token l (TWord lhs) : Token _ TArrow : rest) -> do
-      (alts, rest') <- parseCFGAlts l rest
+      (alts, rest') <- parseCFGAlts rest
       rest'' <- expectLineEnd rest'
       parseCFGRules rest'' (CFGRuleDecl l lhs alts : acc)
     ts' -> Right (acc, ts')
 
-parseCFGAlts :: Int -> [Token] -> ParseResult [[String]]
-parseCFGAlts ln ts = do
-  (first, ts1) <- parseCFGAlt ln ts
+parseCFGAlts :: [Token] -> ParseResult [[String]]
+parseCFGAlts ts = do
+  (first, ts1) <- parseCFGAlt ts
   go ts1 [first]
   where
     go (Token _ TPipe : rest) acc = do
-      (nxt, rest') <- parseCFGAlt ln rest
+      (nxt, rest') <- parseCFGAlt rest
       go rest' (nxt : acc)
     go rest acc = Right (reverse acc, rest)
 
-parseCFGAlt :: Int -> [Token] -> ParseResult [String]
-parseCFGAlt _ (Token _ TEps : rest) = Right ([], rest)
-parseCFGAlt ln ts = do
+parseCFGAlt :: [Token] -> ParseResult [String]
+parseCFGAlt (Token _ TEps : rest) = Right ([], rest)
+parseCFGAlt ts = do
   (syms, rest) <- go ts []
   if null syms
-    then Left $ "Syntax error at line " ++ show ln ++ ": empty CFG alternative (use 'eps' for empty string)"
+    then syntaxError (peekLine ts) "empty CFG alternative (use 'eps' for empty string)"
     else Right (reverse syms, rest)
   where
     go (Token _ (TWord w) : rest) acc = go rest (w : acc)
     go (Token _ (TChar c) : rest) acc = go rest ([c] : acc)
     go rest acc                       = Right (acc, rest)
 
-parsePCP :: Int -> [Token] -> ParseResult Decl
+parsePCP :: Line -> [Token] -> ParseResult Decl
 parsePCP ln ts = do
   ((_, name), ts1) <- expectWord "PCP instance name" ts
   ts2 <- expectLineEnd ts1
   (tiles, ts3) <- parsePCPTiles ts2 []
   if null tiles
-    then Left $ "Syntax error at line " ++ show ln ++ ": PCP '" ++ name ++ "' must declare at least one tile"
+    then syntaxError ln $ "PCP '" ++ name ++ "' must declare at least one tile"
     else Right (DPCP ln name (reverse tiles), ts3)
 
 parsePCPTiles :: [Token] -> [(String, String)] -> ParseResult [(String, String)]
@@ -346,16 +348,16 @@ parsePCPHalf (Token _ (TString s) : rest) = Right (s, rest)
 parsePCPHalf (Token _ (TChar c)   : rest) = Right ([c], rest)
 parsePCPHalf (Token _ (TInt n)    : rest) = Right (show n, rest)
 parsePCPHalf (Token l k : _) =
-  Left $ "Syntax error at line " ++ show l ++ ": expected PCP domino string, got " ++ show k
+  syntaxError l $ "expected PCP domino string, got " ++ show k
 parsePCPHalf [] = Left "Syntax error: unexpected end of input in PCP tile"
 
-parseSAT :: Int -> [Token] -> ParseResult Decl
+parseSAT :: Line -> [Token] -> ParseResult Decl
 parseSAT ln ts = do
   ((_, name), ts1) <- expectWord "SAT formula name" ts
   ts2 <- expectLineEnd ts1
   (clauses, ts3) <- parseSATClauses ts2 []
   if null clauses
-    then Left $ "Syntax error at line " ++ show ln ++ ": SAT formula '" ++ name ++ "' must declare at least one clause"
+    then syntaxError ln $ "SAT formula '" ++ name ++ "' must declare at least one clause"
     else Right (DSAT ln name (reverse clauses), ts3)
 
 parseSATClauses :: [Token] -> [[LitDecl]] -> ParseResult [[LitDecl]]
@@ -383,10 +385,10 @@ parseOneLit (Token _ TBang : rest) = do
   Right (LNeg v, rest')
 parseOneLit (Token _ (TWord v) : rest) = Right (LPos v, rest)
 parseOneLit (Token l k : _) =
-  Left $ "Syntax error at line " ++ show l ++ ": expected boolean literal in clause, got " ++ show k
+  syntaxError l $ "expected boolean literal in clause, got " ++ show k
 parseOneLit [] = Left "Syntax error: unexpected end of input in SAT clause"
 
-parseLet :: Int -> [Token] -> ParseResult Decl
+parseLet :: Line -> [Token] -> ParseResult Decl
 parseLet ln ts = do
   ((_, vname), ts1) <- expectWord "variable name" ts
   (_, ts2) <- expectTok TEq "'='" ts1
@@ -394,7 +396,7 @@ parseLet ln ts = do
   ts4 <- expectLineEnd ts3
   Right (DLet ln vname expr, ts4)
 
-parseTest :: Int -> [Token] -> ParseResult Decl
+parseTest :: Line -> [Token] -> ParseResult Decl
 parseTest ln ts = do
   (expr, ts1) <- parseExpr ts
   ((_, inp), ts2) <- expectString "test input string" ts1
@@ -407,7 +409,7 @@ parseTest ln ts = do
   ts5 <- expectLineEnd ts4
   Right (DTest ln expr inp mExp mLim, ts5)
 
-parseRun :: Int -> [Token] -> ParseResult Decl
+parseRun :: Line -> [Token] -> ParseResult Decl
 parseRun ln ts = do
   (expr, ts1) <- parseExpr ts
   ((_, inp), ts2) <- expectString "input string" ts1
@@ -415,7 +417,7 @@ parseRun ln ts = do
   ts4 <- expectLineEnd ts3
   Right (DRun ln expr inp mLim, ts4)
 
-parseAssert :: Int -> [Token] -> ParseResult Decl
+parseAssert :: Line -> [Token] -> ParseResult Decl
 parseAssert ln (Token _ TEquiv : ts) = do
   (_, ts1)  <- expectTok TLParen "'('" ts
   (e1, ts2) <- parseExpr ts1
@@ -468,13 +470,12 @@ parseAssert ln (Token _ (TWord "rejects") : ts) = do
   (mLim, ts6)     <- parseOptionalLimit ts5
   ts7             <- expectLineEnd ts6
   Right (DAssert ln (ARejects e inp mLim), ts7)
-parseAssert ln (Token _ k : _) =
-  Left $ "Syntax error at line " ++ show ln
-      ++ ": expected equiv/empty/nonempty/subset/infinite/accepts/rejects after 'assert', got " ++ show k
+parseAssert _ (Token pos k : _) =
+  syntaxError pos $ "expected equiv/empty/nonempty/subset/infinite/accepts/rejects after 'assert', got " ++ show k
 parseAssert ln [] =
-  Left $ "Syntax error at line " ++ show ln ++ ": unexpected end of input after 'assert'"
+  syntaxError ln "unexpected end of input after 'assert'"
 
-parseDraw :: Int -> [Token] -> ParseResult Decl
+parseDraw :: Line -> [Token] -> ParseResult Decl
 parseDraw ln ts = do
   (expr, ts1) <- parseExpr ts
   (mFile, ts2) <- case ts1 of
@@ -483,7 +484,7 @@ parseDraw ln ts = do
   ts3 <- expectLineEnd ts2
   Right (DDraw ln expr mFile, ts3)
 
-parseTrace :: Int -> [Token] -> ParseResult Decl
+parseTrace :: Line -> [Token] -> ParseResult Decl
 parseTrace ln ts = do
   (expr, ts1) <- parseExpr ts
   ((_, inp), ts2) <- expectString "trace input string" ts1
@@ -496,20 +497,20 @@ parseTrace ln ts = do
   ts5 <- expectLineEnd ts4
   Right (DTrace ln expr inp mFile mLim, ts5)
 
-parseToRegex :: Int -> [Token] -> ParseResult Decl
+parseToRegex :: Line -> [Token] -> ParseResult Decl
 parseToRegex ln ts = do
   (expr, ts1) <- parseExpr ts
   ts2 <- expectLineEnd ts1
   Right (DToRegex ln expr, ts2)
 
-parseSolve :: Int -> [Token] -> ParseResult Decl
+parseSolve :: Line -> [Token] -> ParseResult Decl
 parseSolve ln ts = do
   ((_, name), ts1) <- expectWord "PCP or SAT instance name" ts
   (mLim, ts2) <- parseOptionalLimit ts1
   ts3 <- expectLineEnd ts2
   Right (DSolve ln name mLim, ts3)
 
-parseReduce :: Int -> [Token] -> ParseResult Decl
+parseReduce :: Line -> [Token] -> ParseResult Decl
 parseReduce ln ts = do
   ((_, name), ts1) <- expectWord "SAT formula name" ts
   (_, ts2)         <- expectTok TTo "'to'" ts1
@@ -520,7 +521,7 @@ parseReduce ln ts = do
   ts5 <- expectLineEnd ts4
   Right (DReduce ln name target mOut, ts5)
 
-parseProfile :: Int -> [Token] -> ParseResult Decl
+parseProfile :: Line -> [Token] -> ParseResult Decl
 parseProfile ln ts = do
   (expr, ts1) <- parseExpr ts
   (inputs, ts2) <- parseStringList ln ts1 []
@@ -531,7 +532,7 @@ parseProfile ln ts = do
     parseStringList l (Token _ (TString s) : rest) acc =
       parseStringList l rest (s : acc)
     parseStringList l rest acc
-      | null acc  = Left $ "Syntax error at line " ++ show l ++ ": 'profile' requires at least one input string"
+      | null acc  = syntaxError l "'profile' requires at least one input string"
       | otherwise = Right (reverse acc, rest)
 
 parseExpr :: [Token] -> ParseResult Expr
@@ -620,6 +621,6 @@ parsePrimary (Token _ TLParen : rest) = do
 parsePrimary (Token l (TWord name) : rest) =
   Right (EVar l name, rest)
 parsePrimary (Token l k : _) =
-  Left $ "Syntax error at line " ++ show l ++ ": expected expression, got " ++ show k
+  syntaxError l $ "expected expression, got " ++ show k
 parsePrimary [] =
   Left "Syntax error: unexpected end of input in expression"

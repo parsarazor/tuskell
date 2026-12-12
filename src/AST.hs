@@ -1,5 +1,6 @@
 module AST
-  ( Line
+  ( Line(..)
+  , formatAt
   , AutoKind(..)
   , MoveDir(..)
   , Program
@@ -14,7 +15,34 @@ module AST
   , exprLabel
   ) where
 
-type Line = Int
+import Data.Char (isControl)
+
+data Line = SourcePos
+  { sourcePath :: FilePath
+  , sourceRow :: !Int
+  , sourceColumn :: !Int
+  , sourceText :: String
+  } deriving (Eq)
+
+-- Keep AST/token dumps and execution logs compact.
+instance Show Line where
+  show = show . sourceRow
+
+formatAt :: Line -> String -> String
+formatAt (SourcePos path row col text) msg =
+  map printable path ++ ":" ++ show row ++ ":" ++ show col ++ ": " ++ map printable msg
+  ++ "\n  " ++ map excerpt text ++ "\n  " ++ map pad (take (col - 1) text) ++ "^"
+  where
+    -- Block terminal controls, line breaks and bidi overrides, not script joiners.
+    printable c
+      | isControl c || c `elem` "\x061c\x200e\x200f" = '?'
+      | c >= '\x2028' && c <= '\x202e' = '?'
+      | c >= '\x2066' && c <= '\x2069' = '?'
+      | otherwise = c
+    excerpt '\t' = '\t'
+    excerpt c = printable c
+    pad '\t' = '\t'
+    pad _    = ' '
 
 data AutoKind = KDFA | KNFA | KMealy | KPDA | KTM
   deriving (Eq, Show)

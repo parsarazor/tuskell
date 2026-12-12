@@ -96,6 +96,7 @@ main = do
     , ("Project: new/run/check/test separates logs and images cleanly", testProjectWorkflow)
     , ("Project: tuskell.toml parses single/double quotes and inline comments", testProjectTomlParsing)
     , ("Project: import resolves definitions, deduplicates diamonds, skips side effects, detects cycles", testImportsAndCycles)
+    , ("Diagnostics: point to source tokens across nested imports", testSourceLocations)
     , ("REPL: persistent multi-step state, redefinition, and error recovery", testReplSession)
     ]
 
@@ -706,6 +707,43 @@ testTraceDanglingSymlinkReject = bracket createUniqueTempDir removeDirectoryRecu
         return $ do
           assertBool "dangling symlink trace must fail" (erFailed res)
           assertBool "dangling symlink target must not be created outside outDir" (not escapedExists)
+
+testSourceLocations :: IO TestResult
+testSourceLocations = bracket createUniqueTempDir removeDirectoryRecursive $ \dir -> do
+  let mainFile = dir </> "main.tsk"
+      libFile = dir </> "nested.tsk"
+      parse = tokenizeFile mainFile "import \"lib.tsk\"\nlet Y = Unknown\n" >>= parseProgram
+      resolve = either (return . Left) (resolveImports mainFile) parse
+      expectError needle result = case result of
+        Left err -> assertBool ("expected " ++ needle ++ ", got " ++ err) (needle `isInfixOf` err)
+        Right _ -> Left ("expected failure: " ++ needle)
+  writeFile (dir </> "lib.tsk") "import \"nested.tsk\"\n"
+  writeFile libFile "// comment\r\n  let X = minimize(Missing)\r\n"
+  semantic <- resolve
+  writeFile libFile "let X = minimize(,)\n"
+  syntax <- resolve
+  writeFile libFile "import \"absent.tsk\"\n"
+  missing <- resolve
+  return $ do
+    ast <- semantic
+    case map formatDiagnostic (checkProgram ast) of
+      [inner, outer] -> do
+        assertBool inner ("nested.tsk:2:20: [ERROR]" `isInfixOf` inner)
+        assertBool inner (("  let X = minimize(Missing)\n  " ++ replicate 19 ' ' ++ "^") `isInfixOf` inner)
+        assertBool outer ((mainFile ++ ":2:9: [ERROR]") `isInfixOf` outer)
+      ds -> Left ("expected two diagnostics, got " ++ show ds)
+    expectError "nested.tsk:1:18: Syntax error" syntax
+    expectError "nested.tsk:1:1: Import error" missing
+    expectError "<repl>:1:10: Lexer error" (tokenizeFile "<repl>" "\"a\\\"b\"   @")
+    expectError "<repl>:2:3: Lexer error" (tokenizeFile "<repl>" "# comment\nε @")
+    expectError "<input>:1:20: Syntax error" (tokenize "let X = // trailing\r\n" >>= parseProgram)
+    expectError "<input>:2:11: Syntax error: empty CFG alternative" (tokenize "cfg G\n  S -> a |\n" >>= parseProgram)
+    let joined = "ماشین\x200cحساب\x200d.tsk"
+    expectError (joined ++ ":1:1: Lexer error") (tokenizeFile joined "@")
+    case tokenizeFile "bad\ESC.tsk" "let X = , // \ESC\BEL" >>= parseProgram of
+      Left err -> assertBool "diagnostics must not print raw terminal controls"
+        (not (any (`elem` "\ESC\BEL") err) && "bad?.tsk:1:9:" `isInfixOf` err)
+      Right _ -> Left "expected a syntax error"
 
 testImportsAndCycles :: IO TestResult
 testImportsAndCycles = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDir -> do
