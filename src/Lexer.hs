@@ -129,8 +129,7 @@ tokenizeFile path = start 1
     advance ln n = ln { sourceColumn = sourceColumn ln + n }
     emit ln tok n cs = (Token ln tok :) <$> go (advance ln n) cs
     skipComment ln cs =
-      let (comment, rest) = break (== '\n') cs
-      in go (advance ln (length comment)) rest
+      go (ln { sourceColumn = length (sourceText ln) + 1 }) (dropWhile (/= '\n') cs)
     go ln [] = Right [Token ln TEOF]
     go ln ('\n' : cs) = do
       rest <- start (sourceRow ln + 1) cs
