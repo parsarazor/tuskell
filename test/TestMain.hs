@@ -113,6 +113,13 @@ main = do
     , ("Diagnostics: point to source tokens across nested imports", testSourceLocations)
     , ("REPL: persistent multi-step state, redefinition, and error recovery", testReplSession)
     , ("Watch: observer tracks real transitive deps incl missing, no-whitespace and escaped imports", testWatchObserverDeps)
+    , ("Parser: multi-digit state names and transition targets use exact digits", testMultiDigitStateNames)
+    , ("Parser/PDA: multi-digit push strings preserve digits and execute on the stack", testPdaMultiDigitPush)
+    , ("Parser: TM definitions accept multi-digit state names", testTMMultiDigitStateNames)
+    , ("Parser: uint64-overflow step limit keeps the bounded Int error", testExactLimitOverflow)
+    , ("Semantic: failed let definitions do not cascade undefined identifier errors", testFailedLetNoCascade)
+    , ("Semantic: incomplete DFA emits one consolidated warning", testIncompleteDfaSingleWarning)
+    , ("Semantic: failed let rebinding discards the stale type", testFailedRebindingPoisonsStaleType)
     ]
 
 testMixedLanguages :: IO TestResult
@@ -1143,3 +1150,155 @@ testWatchObserverDeps = bracket createUniqueTempDir removeDirectoryRecursive $ \
     assertBool "missing import observed for recovery" (any ("missing.tsk" `isSuffixOf`) observed)
     assertBool "check succeeds after missing file created" okAfter
     assertBool "recheck observes all four imports" (length observed2 == 4)
+
+testMultiDigitStateNames :: IO TestResult
+testMultiDigitStateNames = return $
+  case tokenize src >>= parseProgram of
+    Left err -> Left ("unexpected multi-digit state parse error: " ++ err)
+    Right decls -> do
+      let states = concat [ss | DMachine _ _ _ _ _ ss <- decls]
+          names = map sdName states
+          targets = concatMap (concatMap tdTargets . sdTrans) states
+      assertBool "state name '10' must be preserved" ("10" `elem` names)
+      assertBool "transition target '10' must be preserved" ("10" `elem` targets)
+      assertBool "multi-digit state machine must pass semantic checking" (not (hasErrors (checkProgram decls)))
+  where
+    src = unlines
+      [ "alphabet A = a"
+      , "dfa D : A"
+      , "  start state q0 a->10"
+      , "  accept state 10 a->10"
+      ]
+
+testPdaMultiDigitPush :: IO TestResult
+testPdaMultiDigitPush = return $
+  case tokenize src >>= parseProgram of
+    Left err -> Left ("unexpected multi-digit PDA push parse error: " ++ err)
+    Right decls ->
+      case [states | DMachine _ KPDA _ _ _ states <- decls] of
+        [states] -> do
+          let idMap = M.fromList (zip (map sdName states) [0..])
+              names = M.fromList [ (sid, sname) | (sname, sid) <- M.toList idMap ]
+              startId = case filter sdStart states of
+                          (s0 : _) -> idMap M.! sdName s0
+                          []       -> 0
+              accSet = S.fromList [ idMap M.! sdName st | st <- states, sdAccept st ]
+              splitPush s = map (:[]) s
+              trans = M.fromListWith (++)
+                [ (idMap M.! sdName st, [PDATrans (tdSym td) (tdPop td) (splitPush (maybe "" id (tdOut td))) (idMap M.! tgt)])
+                | st <- states, td <- sdTrans st, tgt <- tdTargets td
+                ]
+              pda = PDA (S.singleton 'a') startId accSet trans names
+              res = runPDA 100 pda ""
+              pushTexts = [ out | st <- states, td <- sdTrans st, Just out <- [tdOut td] ]
+          assertBool "push text must preserve exact digits" ("00" `elem` pushTexts)
+          case pdaSteps res of
+            (step : _) -> assertEq "first executed step pushes two zero stack symbols" ["0", "0"] (psStack step)
+            []         -> Left "expected at least one executed PDA step"
+          assertBool "PDA must pop both pushed zero symbols and accept" (pdaAccepted res && not (pdaTimedOut res))
+        _ -> Left "expected exactly one parsed PDA declaration"
+  where
+    src = unlines
+      [ "alphabet A = a"
+      , "pda P : A"
+      , "  start state p0 eps,eps/00->p1"
+      , "  state p1 eps,0/eps->p2"
+      , "  state p2 eps,0/eps->p3"
+      , "  accept state p3"
+      ]
+
+testTMMultiDigitStateNames :: IO TestResult
+testTMMultiDigitStateNames = return $
+  case tokenize src >>= parseProgram of
+    Left err -> Left ("unexpected multi-digit TM parse error: " ++ err)
+    Right decls -> do
+      let states = concat [ss | DMachine _ KTM _ _ _ ss <- decls]
+          names = map sdName states
+          targets = concatMap (concatMap tdTargets . sdTrans) states
+      assertBool "TM start state '10' must be preserved" ("10" `elem` names)
+      assertBool "TM transition target '11' must be preserved" ("11" `elem` targets)
+      assertBool "multi-digit TM machine must pass semantic checking" (not (hasErrors (checkProgram decls)))
+  where
+    src = unlines
+      [ "alphabet A = a"
+      , "tm T : A"
+      , "  start state 10 a/a,R->11"
+      , "  accept state 11"
+      ]
+
+testExactLimitOverflow :: IO TestResult
+testExactLimitOverflow = return $
+  case tokenize src >>= parseProgram of
+    Left err -> assertBool "uint64-overflow limit must keep the bounded Int range error"
+      ("supported Int range" `isInfixOf` err)
+    Right _ -> Left "limit 18446744073709551616 must be rejected as outside the Int range"
+  where
+    src = unlines
+      [ "alphabet A = a"
+      , "dfa D : A"
+      , "  start accept state q0 a->q0"
+      , "run D \"\" limit 18446744073709551616"
+      ]
+
+testFailedLetNoCascade :: IO TestResult
+testFailedLetNoCascade = return $ do
+  ds1 <- checkSource cascadeSrc
+  let errs1 = filter ((== DError) . diagLevel) ds1
+  assertEq "failed definition chain must produce exactly one semantic error" 1 (length errs1)
+  assertBool "the sole error must name the genuinely undefined identifier"
+    (any (\d -> "Nope" `isInfixOf` diagMsg d) errs1)
+  ds2 <- checkSource (cascadeSrc ++ "run Later \"ab\"\n")
+  let errs2 = filter ((== DError) . diagLevel) ds2
+  assertEq "a later genuinely undefined identifier must still be reported" 2 (length errs2)
+  assertBool "later error still names Nope" (any (\d -> "Nope" `isInfixOf` diagMsg d) errs2)
+  assertBool "later error names the genuinely undefined identifier" (any (\d -> "Later" `isInfixOf` diagMsg d) errs2)
+  where
+    cascadeSrc = unlines
+      [ "let X = minimize(Nope)"
+      , "let Y = minimize(X)"
+      , "assert equiv(X, Y)"
+      , "draw X"
+      , "run X \"ab\""
+      , "test Y \"a\""
+      ]
+
+testIncompleteDfaSingleWarning :: IO TestResult
+testIncompleteDfaSingleWarning = return $ do
+  ds <- checkSource src
+  let incomplete = filter (\d -> diagLevel d == DWarning && "Incomplete DFA" `isInfixOf` diagMsg d) ds
+  case incomplete of
+    [w] -> do
+      assertBool "warning includes the total missing transition count"
+        ("24 missing transitions" `isInfixOf` diagMsg w)
+      assertBool "warning groups missing symbols per state"
+        ("s0 on b,c,d,e" `isInfixOf` diagMsg w)
+      assertBool "warning keeps the file:line:col [WARN] diagnostic prefix"
+        ("<input>:2:1: [WARN]" `isInfixOf` formatDiagnostic w)
+    _ -> Left ("expected exactly one incomplete-DFA warning, got " ++ show (length incomplete) ++ ": " ++ show incomplete)
+  where
+    src = unlines
+      [ "alphabet A = a b c d e"
+      , "dfa D : A"
+      , "  start state s0 a->s0"
+      , "  state s1"
+      , "  state s2"
+      , "  state s3"
+      , "  accept state s4"
+      ]
+
+testFailedRebindingPoisonsStaleType :: IO TestResult
+testFailedRebindingPoisonsStaleType = return $ do
+  ds <- checkSource src
+  let errs = filter ((== DError) . diagLevel) ds
+  assertEq "failed rebinding must leave only the root undefined-identifier error" 1 (length errs)
+  assertBool "the sole rebinding error must name Nope"
+    (any (\d -> "Nope" `isInfixOf` diagMsg d) errs)
+  where
+    src = unlines
+      [ "alphabet A = a"
+      , "dfa D : A"
+      , "  start accept state q0 a->q0"
+      , "let X = D"
+      , "let X = minimize(Nope)"
+      , "let Y = cnf(X)"
+      ]
