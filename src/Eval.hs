@@ -7,7 +7,7 @@ module Eval
   , projectOutputPaths
   , emptyRTEnv
   , rtEnvFailed
-  , forceRTEnv
+  , forceRTEnvForDecls
   , describeRTEnv
   , evalProgram
   , evalProgramWithPaths
@@ -82,18 +82,29 @@ emptyRTEnv = RTEnv M.empty M.empty [] Completed 0 0
 rtEnvFailed :: RTEnv -> Bool
 rtEnvFailed env = rtStatus env /= Completed
 
--- Fully evaluate stored definitions without depending on deepseq. Rendering
--- machine values with Show reaches every lazily constructed field. Session log
--- entries are already printed or written before they are stored, so forcing
--- them here would only repeat quadratic amounts of output in a long REPL session.
-forceRTEnv :: RTEnv -> RTEnv
-forceRTEnv env =
-  forceString (show (rtAlphas env)) `seq`
-  forceString (show (rtVars env)) `seq`
+-- Fully evaluate definitions introduced by one REPL step without depending on
+-- deepseq. Rendering those values with Show reaches every lazily constructed
+-- field. Earlier session bindings and log entries are not rendered again.
+forceRTEnvForDecls :: Program -> RTEnv -> RTEnv
+forceRTEnvForDecls decls env =
+  forceString (concatMap show alphaEntries) `seq`
+  forceString (concatMap show varEntries) `seq`
   rtStatus env `seq`
   rtCheckCount env `seq`
   rtTimeoutCount env `seq`
   env
+  where
+    alphaKeys = S.toList (S.fromList [ fromMaybe defaultAlphaKey mName | DAlphabet _ mName _ <- decls ])
+    alphaEntries = [ (key, rtAlphas env M.! key) | key <- alphaKeys ]
+    varNames = S.toList (S.fromList (concatMap boundName decls))
+    varEntries = [ (name, rtVars env M.! name) | name <- varNames ]
+
+    boundName (DMachine _ _ name _ _ _) = [name]
+    boundName (DCFG _ name _ _)          = [name]
+    boundName (DPCP _ name _)            = [name]
+    boundName (DSAT _ name _)            = [name]
+    boundName (DLet _ name _)            = [name]
+    boundName _                          = []
 
 forceString :: String -> ()
 forceString [] = ()

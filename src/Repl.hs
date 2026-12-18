@@ -60,7 +60,7 @@ evalReplSnippetWith mSrcPath st src
 -- state untouched; asynchronous exceptions (for example Ctrl-C) are rethrown.
 evalReplStep :: ReplState -> SemEnv -> Program -> IO (ReplState, Bool)
 evalReplStep st sem' decls = do
-  res <- try (evalDeclsFrom (rsOutPaths st) (rsRT st) decls >>= evaluate . forceRTEnv)
+  res <- try (evalDeclsFrom (rsOutPaths st) (rsRT st) decls >>= evaluate . forceRTEnvForDecls decls)
         :: IO (Either SomeException RTEnv)
   case res of
     Left ex
