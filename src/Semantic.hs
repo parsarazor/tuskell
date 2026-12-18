@@ -12,7 +12,7 @@ module Semantic
 
 import AST
 import Regex (regexLiterals)
-import Data.List (foldl', nub)
+import Data.List (foldl', intercalate, nub)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 
@@ -49,12 +49,13 @@ data StaticType
 data SemEnv = SemEnv
   { seAlphas    :: M.Map String (S.Set Char)
   , seVars      :: M.Map String StaticType
+  , sePoisoned  :: S.Set String
   , seDiags     :: [Diagnostic]
   , seAllowRedef :: Bool
   }
 
 emptyEnv :: SemEnv
-emptyEnv = SemEnv M.empty M.empty [] False
+emptyEnv = SemEnv M.empty M.empty S.empty [] False
 
 addDiag :: Line -> DiagLevel -> String -> SemEnv -> SemEnv
 addDiag ln lvl msg env = env { seDiags = seDiags env ++ [Diagnostic ln lvl msg] }
@@ -161,11 +162,12 @@ checkDecl env (DMachine ln kind mname mInAlpha mOutAlpha states) =
                         | st <- states, c <- S.toList aSet
                         , S.notMember (sdName st, c) seenDetPairs
                         ]
-          in foldl' (\e (sn, c) ->
-               addDiag ln DWarning
-                 ("Incomplete DFA '" ++ mname ++ "': state '" ++ sn
-                  ++ "' has no transition on '" ++ [c] ++ "' (implicit DEAD state will be used)") e)
-             env4 missing
+          in case missing of
+               [] -> env4
+               _  -> addDiag ln DWarning
+                       ("Incomplete DFA '" ++ mname ++ "': " ++ show (length missing)
+                        ++ " missing transitions will go to an implicit DEAD state: "
+                        ++ summarizeMissing missing) env4
         (KMealy, Just aSet) ->
           let missing = [ (sdName st, c)
                         | st <- states, c <- S.toList aSet
@@ -239,8 +241,10 @@ checkDecl env (DSAT ln name _) =
 checkDecl env (DLet _ vname expr) =
   let (mTy, env1) = checkExpr env expr
   in case mTy of
-       Just ty -> env1 { seVars = M.insert vname ty (seVars env1) }
-       Nothing -> env1
+       Just ty -> env1 { seVars = M.insert vname ty (seVars env1)
+                       , sePoisoned = S.delete vname (sePoisoned env1)
+                       }
+       Nothing -> env1 { sePoisoned = S.insert vname (sePoisoned env1) }
 
 checkDecl env (DTest ln expr inp mExp _) =
   let (mTy, env1) = checkExpr env expr
@@ -322,13 +326,17 @@ checkDecl env (DSolve ln name _) =
     Just TPCP_T -> env
     Just TSAT_T -> env
     Just ty     -> addDiag ln DError ("Type error: solve requires a PCP or SAT instance, got " ++ typeLabel ty) env
-    Nothing     -> addDiag ln DError ("Undefined PCP/SAT instance '" ++ name ++ "'") env
+    Nothing
+      | S.member name (sePoisoned env) -> env
+      | otherwise -> addDiag ln DError ("Undefined PCP/SAT instance '" ++ name ++ "'") env
 
 checkDecl env (DReduce ln name target _) =
   let env1 = case M.lookup name (seVars env) of
         Just TSAT_T -> env
         Just ty     -> addDiag ln DError ("Type error: reduce requires a SAT formula, got " ++ typeLabel ty) env
-        Nothing     -> addDiag ln DError ("Undefined SAT formula '" ++ name ++ "'") env
+        Nothing
+          | S.member name (sePoisoned env) -> env
+          | otherwise -> addDiag ln DError ("Undefined SAT formula '" ++ name ++ "'") env
   in if target == "clique"
        then env1
        else addDiag ln DError ("Unsupported reduction target '" ++ target ++ "' (supported: clique)") env1
@@ -515,6 +523,20 @@ checkStateTrans kind mname inKey outKey mInSet mOutSet declaredSet acc st =
                e1 (tdTargets td)
       in (seen1, e2)
 
+summarizeMissing :: [(String, Char)] -> String
+summarizeMissing missing =
+  let grouped = groupByState missing
+      shown = take 5 grouped
+      hidden = length grouped - length shown
+      renderState (sn, cs) = sn ++ " on " ++ intercalate "," (map (:[]) cs)
+      more = if hidden > 0 then "; ... and " ++ show hidden ++ " more" else ""
+  in intercalate "; " (map renderState shown) ++ more
+  where
+    groupByState [] = []
+    groupByState xs@((sn, _) : _) =
+      let (here, rest) = span ((== sn) . fst) xs
+      in (sn, map snd here) : groupByState rest
+
 bfsNames :: [String] -> S.Set String -> M.Map String [String] -> S.Set String
 bfsNames [] vis _ = vis
 bfsNames (q : qs) vis adj =
@@ -526,7 +548,9 @@ checkExpr :: SemEnv -> Expr -> (Maybe StaticType, SemEnv)
 checkExpr env (EVar ln name) =
   case M.lookup name (seVars env) of
     Just ty -> (Just ty, env)
-    Nothing -> (Nothing, addDiag ln DError ("Undefined identifier '" ++ name ++ "'") env)
+    Nothing
+      | S.member name (sePoisoned env) -> (Nothing, env)
+      | otherwise -> (Nothing, addDiag ln DError ("Undefined identifier '" ++ name ++ "'") env)
 
 checkExpr env (ERegex ln mAlpha pat) =
   let aKey = maybe defaultAlphaKey id mAlpha

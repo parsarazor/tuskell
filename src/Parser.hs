@@ -26,8 +26,14 @@ expectTok expected desc (t@(Token _ k) : ts)
   | otherwise     = syntaxError (tokLine t) $ "expected " ++ desc ++ ", got " ++ show k
 expectTok _ desc [] = Left $ "Syntax error: unexpected end of input, expected " ++ desc
 
+wordText :: Tok -> Maybe String
+wordText (TWord w) = Just w
+wordText (TInt ds) = Just ds
+wordText _         = Nothing
+
 expectWord :: String -> [Token] -> ParseResult (Line, String)
-expectWord _ (Token l (TWord w) : ts) = Right ((l, w), ts)
+expectWord _ (Token l k : ts)
+  | Just w <- wordText k = Right ((l, w), ts)
 expectWord desc (Token l k : _) =
   syntaxError l $ "expected " ++ desc ++ ", got " ++ show k
 expectWord desc [] = Left $ "Syntax error: unexpected end of input, expected " ++ desc
@@ -112,14 +118,16 @@ parseImport ln ts = do
   Right (DImport ln path, ts2)
 
 parseAlphabet :: Line -> [Token] -> ParseResult Decl
-parseAlphabet ln (Token _ (TWord name) : Token _ TEq : ts) = do
-  (syms, rest) <- parseAlphaSymbols ln ts
-  rest' <- expectLineEnd rest
-  Right (DAlphabet ln (Just name) syms, rest')
-parseAlphabet ln ts = do
-  (syms, rest) <- parseAlphaSymbols ln ts
-  rest' <- expectLineEnd rest
-  Right (DAlphabet ln Nothing syms, rest')
+parseAlphabet ln ts0 = case ts0 of
+  (Token _ k : Token _ TEq : ts)
+    | Just name <- wordText k -> do
+        (syms, rest) <- parseAlphaSymbols ln ts
+        rest' <- expectLineEnd rest
+        Right (DAlphabet ln (Just name) syms, rest')
+  _ -> do
+    (syms, rest) <- parseAlphaSymbols ln ts0
+    rest' <- expectLineEnd rest
+    Right (DAlphabet ln Nothing syms, rest')
 
 parseAlphaSymbols :: Line -> [Token] -> ParseResult [Char]
 parseAlphaSymbols ln ts = do
@@ -133,6 +141,8 @@ parseAlphaSymbols ln ts = do
       (Token _ (TWord [c]) : rest) -> go rest (c : acc)
       (Token l (TWord w)   : _) ->
         syntaxError l $ "alphabet symbol '" ++ w ++ "' must be a single character"
+      (Token l (TInt ds)   : _) ->
+        syntaxError l $ "alphabet symbol '" ++ ds ++ "' must be a single character"
       (Token _ TComma : rest) -> go rest acc
       _ -> Right (acc, toks)
 
@@ -226,6 +236,7 @@ parsePDATrans ts = do
     (Token _ (TChar c)   : rest) -> Right (Just [c], rest)
     (Token _ (TWord [c]) : rest) -> Right (Just [c], rest)
     (Token l (TWord w)   : _)    -> syntaxError l $ "PDA pop symbol must be a single character or 'eps', got '" ++ w ++ "' (push strings are split into single-character stack symbols)"
+    (Token l (TInt ds)   : _)    -> syntaxError l $ "PDA pop symbol must be a single character or 'eps', got '" ++ ds ++ "' (push strings are split into single-character stack symbols)"
     (Token l k : _) -> syntaxError l $ "expected PDA pop symbol or 'eps', got " ++ show k
     []              -> Left "Syntax error: unexpected end of input in PDA transition"
   (_, ts4)      <- expectTok TSlash "'/'" ts3
@@ -258,6 +269,8 @@ parseInputSym (Token _ (TChar c)   : rest) = Right (Just c, rest)
 parseInputSym (Token _ (TWord [c]) : rest) = Right (Just c, rest)
 parseInputSym (Token l (TWord w)   : _) =
   syntaxError l $ "transition symbol '" ++ w ++ "' must be a single character or 'eps'"
+parseInputSym (Token l (TInt ds)   : _) =
+  syntaxError l $ "transition symbol '" ++ ds ++ "' must be a single character or 'eps'"
 parseInputSym (Token l k : _) =
   syntaxError l $ "expected transition symbol, got " ++ show k
 parseInputSym [] = Left "Syntax error: unexpected end of input in transition"
@@ -267,6 +280,8 @@ parseSingleCharSym _ (Token _ (TChar c)   : rest) = Right (c, rest)
 parseSingleCharSym _ (Token _ (TWord [c]) : rest) = Right (c, rest)
 parseSingleCharSym desc (Token l (TWord w) : _) =
   syntaxError l $ desc ++ " '" ++ w ++ "' must be a single character"
+parseSingleCharSym desc (Token l (TInt ds) : _) =
+  syntaxError l $ desc ++ " '" ++ ds ++ "' must be a single character"
 parseSingleCharSym desc (Token l k : _) =
   syntaxError l $ "expected " ++ desc ++ ", got " ++ show k
 parseSingleCharSym desc [] = Left $ "Syntax error: unexpected end of input, expected " ++ desc
@@ -276,6 +291,7 @@ parseSymText (Token _ TEps        : rest) = Right ("", rest)
 parseSymText (Token _ (TChar c)   : rest) = Right ([c], rest)
 parseSymText (Token _ (TString s) : rest) = Right (s, rest)
 parseSymText (Token _ (TWord w)   : rest) = Right (w, rest)
+parseSymText (Token _ (TInt ds)   : rest) = Right (ds, rest)
 parseSymText (Token l k : _) =
   syntaxError l $ "expected symbol text after '/', got " ++ show k
 parseSymText [] =
@@ -308,10 +324,11 @@ parseCFG ln ts = do
 parseCFGRules :: [Token] -> [CFGRuleDecl] -> ParseResult [CFGRuleDecl]
 parseCFGRules ts acc =
   case skipNewlines ts of
-    (Token l (TWord lhs) : Token _ TArrow : rest) -> do
-      (alts, rest') <- parseCFGAlts rest
-      rest'' <- expectLineEnd rest'
-      parseCFGRules rest'' (CFGRuleDecl l lhs alts : acc)
+    (Token l k : Token _ TArrow : rest)
+      | Just lhs <- wordText k -> do
+          (alts, rest') <- parseCFGAlts rest
+          rest'' <- expectLineEnd rest'
+          parseCFGRules rest'' (CFGRuleDecl l lhs alts : acc)
     ts' -> Right (acc, ts')
 
 parseCFGAlts :: [Token] -> ParseResult [[String]]
@@ -333,6 +350,7 @@ parseCFGAlt ts = do
     else Right (reverse syms, rest)
   where
     go (Token _ (TWord w) : rest) acc = go rest (w : acc)
+    go (Token _ (TInt ds) : rest) acc = go rest (ds : acc)
     go (Token _ (TChar c) : rest) acc = go rest ([c] : acc)
     go rest acc                       = Right (acc, rest)
 
@@ -397,7 +415,8 @@ parseOneLit :: [Token] -> ParseResult LitDecl
 parseOneLit (Token _ TBang : rest) = do
   ((_, v), rest') <- expectWord "boolean variable after '!'" rest
   Right (LNeg v, rest')
-parseOneLit (Token _ (TWord v) : rest) = Right (LPos v, rest)
+parseOneLit (Token _ k : rest)
+  | Just v <- wordText k = Right (LPos v, rest)
 parseOneLit (Token l k : _) =
   syntaxError l $ "expected boolean literal in clause, got " ++ show k
 parseOneLit [] = Left "Syntax error: unexpected end of input in SAT clause"
@@ -604,8 +623,9 @@ parsePostfix ts = do
     go e rest                   = Right (e, rest)
 
 parsePrimary :: [Token] -> ParseResult Expr
-parsePrimary (Token l TRegex : Token _ (TWord alphaName) : Token _ (TString pat) : rest) =
-  Right (ERegex l (Just alphaName) pat, rest)
+parsePrimary (Token l TRegex : Token _ k : Token _ (TString pat) : rest)
+  | Just alphaName <- wordText k =
+      Right (ERegex l (Just alphaName) pat, rest)
 parsePrimary (Token l TRegex : Token _ (TString pat) : rest) =
   Right (ERegex l Nothing pat, rest)
 parsePrimary (Token l TDeterminize : rest) = do
@@ -632,8 +652,9 @@ parsePrimary (Token _ TLParen : rest) = do
   (e, ts1) <- parseExpr rest
   (_, ts2) <- expectTok TRParen "')'" ts1
   Right (e, ts2)
-parsePrimary (Token l (TWord name) : rest) =
-  Right (EVar l name, rest)
+parsePrimary (Token l k : rest)
+  | Just name <- wordText k =
+      Right (EVar l name, rest)
 parsePrimary (Token l k : _) =
   syntaxError l $ "expected expression, got " ++ show k
 parsePrimary [] =
