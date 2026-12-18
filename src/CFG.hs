@@ -154,14 +154,27 @@ toCNF g =
         splitChain lhs rhs acc curNts cnt =
           ((lhs, rhs) : acc, curNts, cnt)
 
+cfgStartNullable :: CFG -> Bool
+cfgStartNullable g = S.member (cfgStart g) (fixNullables S.empty)
+  where
+    fixNullables cur =
+      let nxt = foldl' (\s (lhs, rhs) ->
+                  if all nullable rhs then S.insert lhs s else s)
+                cur (cfgRules g)
+      in if S.size nxt == S.size cur then cur else fixNullables nxt
+      where
+        nullable (GNT x) = S.member x cur
+        nullable (GTM _) = False
+
 cykParse :: CFG -> String -> Maybe ParseTree
 cykParse g inp =
-  let cnf = toCNF g
-      s0  = cfgStart cnf
-      rs  = cfgRules cnf
-  in if null inp
-       then if (s0, []) `elem` rs then Just (PTEps s0) else Nothing
-       else
+  if null inp
+    then if cfgStartNullable g then Just (PTEps (cfgStart g)) else Nothing
+    else
+      let cnf = toCNF g
+          s0  = cfgStart cnf
+          rs  = cfgRules cnf
+      in
          let n = length inp
              termRules = [ (lhs, c) | (lhs, [GTM c]) <- rs ]
              binRules  = [ (lhs, b, c) | (lhs, [GNT b, GNT c]) <- rs ]
