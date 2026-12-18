@@ -9,6 +9,7 @@ module Eval
   , projectOutputPaths
   , emptyRTEnv
   , rtEnvFailed
+  , forceRTEnvForDecls
   , describeRTEnv
   , evalProgram
   , evalProgramWithPaths
@@ -26,7 +27,7 @@ import TM
 import Decide
 import Dot
 import Trace
-import Control.Exception (Exception, SomeAsyncException, SomeException, fromException, throw, throwIO, try)
+import Control.Exception (Exception, SomeAsyncException, SomeException, displayException, fromException, throw, throwIO, try)
 import Control.Monad (foldM)
 import Data.Char (isAlphaNum)
 import Data.Maybe (fromMaybe, isJust)
@@ -65,7 +66,8 @@ tryEval action = do
       | isJust (fromException ex :: Maybe SomeAsyncException) -> throwIO ex
       | otherwise -> return $ case fromException ex of
           Just (TuskellRuntimeError msg) -> Left msg
-          Nothing -> Left (show ex)
+          Nothing -> Left ("Internal error: " ++ displayException ex
+                           ++ "\nThis is a Tuskell bug; please report it.")
 
 runtimeErrorAt :: Line -> String -> a
 runtimeErrorAt ln msg = throw (TuskellRuntimeError (formatAt ln ("[RUNTIME ERROR] " ++ msg)))
@@ -103,6 +105,34 @@ emptyRTEnv = RTEnv M.empty M.empty [] Completed 0 0
 
 rtEnvFailed :: RTEnv -> Bool
 rtEnvFailed env = rtStatus env /= Completed
+
+-- Fully evaluate definitions introduced by one REPL step without depending on
+-- deepseq. Rendering those values with Show reaches every lazily constructed
+-- field. Earlier session bindings and log entries are not rendered again.
+forceRTEnvForDecls :: Program -> RTEnv -> RTEnv
+forceRTEnvForDecls decls env =
+  forceString (concatMap show alphaEntries) `seq`
+  forceString (concatMap show varEntries) `seq`
+  rtStatus env `seq`
+  rtCheckCount env `seq`
+  rtTimeoutCount env `seq`
+  env
+  where
+    alphaKeys = S.toList (S.fromList [ fromMaybe defaultAlphaKey mName | DAlphabet _ mName _ <- decls ])
+    alphaEntries = [ (key, v) | key <- alphaKeys, Just v <- [M.lookup key (rtAlphas env)] ]
+    varNames = S.toList (S.fromList (concatMap boundName decls))
+    varEntries = [ (name, v) | name <- varNames, Just v <- [M.lookup name (rtVars env)] ]
+
+    boundName (DMachine _ _ name _ _ _) = [name]
+    boundName (DCFG _ name _ _)          = [name]
+    boundName (DPCP _ name _)            = [name]
+    boundName (DSAT _ name _)            = [name]
+    boundName (DLet _ name _)            = [name]
+    boundName _                          = []
+
+forceString :: String -> ()
+forceString [] = ()
+forceString (c : cs) = c `seq` forceString cs
 
 describeRTEnv :: RTEnv -> [String]
 describeRTEnv env =
@@ -326,10 +356,10 @@ evalDeclsCatchingRuntime paths env decls = fst <$> foldM step (env, False) decls
     step (acc, stopped) decl
       | stopped = return (acc, True)
       | otherwise = do
-          res <- tryEval (stepDecl paths acc decl)
+          res <- try (stepDecl paths acc decl)
           case res of
             Right acc' -> return (acc', False)
-            Left err -> do
+            Left (TuskellRuntimeError err) -> do
               acc' <- emitLine err (acc { rtStatus = ExecutionError })
               return (acc', True)
 

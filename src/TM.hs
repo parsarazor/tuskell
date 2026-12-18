@@ -13,7 +13,7 @@ module TM
   , renderTape
   ) where
 
-import Data.List (foldl')
+import qualified Data.List as L
 import qualified Data.Map.Strict as M
 import qualified Data.Sequence as Seq
 import qualified Data.Set as S
@@ -264,7 +264,7 @@ runNondetTM worstCase stepLimit tm inp =
                                     S.notMember c anc && (worstCase || S.notMember c vis)) allNext
                 vis'     = if worstCase
                              then vis
-                             else foldl' (\s (c, _, _, _, _) -> S.insert c s) vis moves
+                             else L.foldl' (\s (c, _, _, _, _) -> S.insert c s) vis moves
                 mTimeout' = if sawCycle
                               then Just (maybe (mkTimeoutRes depth cells tape path) id mTimeout)
                               else mTimeout

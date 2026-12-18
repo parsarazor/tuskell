@@ -12,7 +12,8 @@ module Semantic
 
 import AST
 import Regex (regexLiterals)
-import Data.List (foldl', intercalate, nub)
+import Data.List (intercalate, nub)
+import qualified Data.List as L
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 
@@ -94,7 +95,7 @@ checkProgram decls = snd (checkProgramFrom emptySemEnv decls)
 
 checkProgramFrom :: SemEnv -> Program -> (SemEnv, [Diagnostic])
 checkProgramFrom env decls =
-  let res = foldl' checkDecl (env { seDiags = [] }) decls
+  let res = L.foldl' checkDecl (env { seDiags = [] }) decls
   in (res { seDiags = [] }, seDiags res)
 
 checkDecl :: SemEnv -> Decl -> SemEnv
@@ -131,7 +132,7 @@ checkDecl env (DMachine ln kind mname mInAlpha mOutAlpha states) =
           Nothing   -> (Nothing, addDiag ln DError ("Undefined output alphabet '" ++ outKey ++ "' for Mealy machine '" ++ mname ++ "'") env1)
         _ -> (Nothing, env1)
 
-      (declaredSet, env2) = foldl' checkStateName (S.empty, env1b) states
+      (declaredSet, env2) = L.foldl' checkStateName (S.empty, env1b) states
       checkStateName (seen, e) st =
         let eDup = if S.member (sdName st) seen
                      then addDiag (sdLine st) DError ("Duplicate state '" ++ sdName st ++ "' in machine '" ++ mname ++ "'") e
@@ -154,7 +155,7 @@ checkDecl env (DMachine ln kind mname mInAlpha mOutAlpha states) =
         (_:_:_) -> addDiag ln DError ("Machine '" ++ mname ++ "' has multiple start states") env2
 
       (seenDetPairs, env4) =
-        foldl' (checkStateTrans kind mname inKey outKey mInSet mOutSet declaredSet) (S.empty, env3) states
+        L.foldl' (checkStateTrans kind mname inKey outKey mInSet mOutSet declaredSet) (S.empty, env3) states
 
       env5 = case (kind, mInSet) of
         (KDFA, Just aSet) ->
@@ -173,7 +174,7 @@ checkDecl env (DMachine ln kind mname mInAlpha mOutAlpha states) =
                         | st <- states, c <- S.toList aSet
                         , S.notMember (sdName st, c) seenDetPairs
                         ]
-          in foldl' (\e (sn, c) ->
+          in L.foldl' (\e (sn, c) ->
                addDiag ln DWarning
                  ("Incomplete Mealy '" ++ mname ++ "': state '" ++ sn
                   ++ "' has no transition on '" ++ [c] ++ "'") e)
@@ -185,7 +186,7 @@ checkDecl env (DMachine ln kind mname mInAlpha mOutAlpha states) =
           let adj     = M.fromListWith (++) [ (sdName st, concatMap tdTargets (sdTrans st)) | st <- states ]
               reach   = bfsNames [sdName s0] (S.singleton (sdName s0)) adj
               unreach = filter (\st -> S.notMember (sdName st) reach && not (sdReject st)) states
-          in foldl' (\e st ->
+          in L.foldl' (\e st ->
                addDiag (sdLine st) DWarning
                  ("Unreachable state '" ++ sdName st ++ "' in machine '" ++ mname ++ "'") e)
              env5 unreach
@@ -208,12 +209,12 @@ checkDecl env (DCFG ln gname mAlpha rules) =
         Just aSet -> (Just aSet, env0)
         Nothing   -> (Nothing, addDiag ln DError ("Undefined alphabet '" ++ aKey ++ "' for CFG '" ++ gname ++ "'") env0)
       lhsSet = S.fromList (map crLhs rules)
-      env2 = foldl' (checkRule lhsSet mAlphaSet) env1 rules
+      env2 = L.foldl' (checkRule lhsSet mAlphaSet) env1 rules
   in env2 { seVars = M.insert gname (TCFG_T aKey) (seVars env2) }
   where
     aKey = maybe defaultAlphaKey id mAlpha
     checkRule lhsSet mAlphaSet e rule =
-      foldl' (\eAcc sym ->
+      L.foldl' (\eAcc sym ->
         if S.member sym lhsSet
           then eAcc
           else case sym of
@@ -354,7 +355,7 @@ checkDecl env (DProfile ln expr inputs _) =
           addDiag ln DError
             ("Type error: 'profile' supports only DFA, NFA, TM, or PDA, got " ++ typeLabel ty) env1
         Nothing -> env1
-  in foldl' (\e s -> checkInputChars ln mTy s e) envChecked inputs
+  in L.foldl' (\e s -> checkInputChars ln mTy s e) envChecked inputs
 
 isRegular, isContextFree, isRecognizer :: StaticType -> Bool
 isRegular TDFA_T{} = True
@@ -433,7 +434,7 @@ checkInputChars ln (Just ty) inp env =
         Nothing -> env
         Just aSet ->
           let bad = nub (filter (`S.notMember` aSet) inp)
-          in foldl' (\e c ->
+          in L.foldl' (\e c ->
                addDiag ln DError
                  ("Input character '" ++ [c] ++ "' is not in alphabet '" ++ aKey ++ "'") e)
              env bad
@@ -444,7 +445,7 @@ checkOutputChars ln outKey outStr env =
     Nothing -> env
     Just oSet ->
       let bad = nub (filter (`S.notMember` oSet) outStr)
-      in foldl' (\e c ->
+      in L.foldl' (\e c ->
            addDiag ln DError
              ("Expected output character '" ++ [c] ++ "' is not in output alphabet '" ++ outKey ++ "'") e)
          env bad
@@ -454,7 +455,7 @@ checkStateTrans
   -> Maybe (S.Set Char) -> Maybe (S.Set Char) -> S.Set String
   -> (S.Set (String, Char), SemEnv) -> StateDecl -> (S.Set (String, Char), SemEnv)
 checkStateTrans kind mname inKey outKey mInSet mOutSet declaredSet acc st =
-  foldl' checkOne acc (sdTrans st)
+  L.foldl' checkOne acc (sdTrans st)
   where
     sname = sdName st
     isDet = kind == KDFA || kind == KMealy
@@ -476,7 +477,7 @@ checkStateTrans kind mname inKey outKey mInSet mOutSet declaredSet acc st =
               case mOutSet of
                 Just oSet ->
                   let badOut = nub (filter (`S.notMember` oSet) outStr)
-                  in foldl' (\e c ->
+                  in L.foldl' (\e c ->
                        addDiag tl DError
                          ("Output symbol '" ++ [c] ++ "' is not in output alphabet '" ++ outKey
                           ++ "' (Mealy '" ++ mname ++ "', state '" ++ sname ++ "')") e)
@@ -517,7 +518,7 @@ checkStateTrans kind mname inKey outKey mInSet mOutSet declaredSet acc st =
                           else (S.insert (sname, c) seen, eMulti)
                    else (seen, eAlpha)
 
-          e2 = foldl' (\e tgt ->
+          e2 = L.foldl' (\e tgt ->
                  if S.notMember tgt declaredSet
                    then addDiag tl DError
                      ("Undefined target state '" ++ tgt ++ "' in machine '" ++ mname ++ "'") e
@@ -543,7 +544,7 @@ bfsNames :: [String] -> S.Set String -> M.Map String [String] -> S.Set String
 bfsNames [] vis _ = vis
 bfsNames (q : qs) vis adj =
   let nxts = filter (`S.notMember` vis) (M.findWithDefault [] q adj)
-      vis' = foldl' (flip S.insert) vis nxts
+      vis' = L.foldl' (flip S.insert) vis nxts
   in bfsNames (qs ++ nxts) vis' adj
 
 checkExpr :: SemEnv -> Expr -> (Maybe StaticType, SemEnv)
@@ -564,7 +565,7 @@ checkExpr env (ERegex ln mAlpha pat) =
            Left err -> (Nothing, addDiag ln DError err env)
            Right lits ->
              let bad = filter (`S.notMember` aSet) lits
-                 env1 = foldl' (\e c ->
+                 env1 = L.foldl' (\e c ->
                           addDiag ln DError
                             ("Regex literal '" ++ [c] ++ "' is not in alphabet '" ++ aKey ++ "'") e)
                         env bad

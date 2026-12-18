@@ -40,7 +40,8 @@ module Automata
   , detectDeadState
   ) where
 
-import Data.List (intercalate, foldl')
+import Data.List (intercalate)
+import qualified Data.List as L
 import qualified Data.Map.Strict as M
 import qualified Data.Sequence as Seq
 import qualified Data.Set as S
@@ -121,10 +122,10 @@ dfaComplete d =
        else
          let deadId = case dDead d of
                         Just k  -> k
-                        Nothing -> 1 + foldl' max (-1) qs
+                        Nothing -> 1 + L.foldl' max (-1) qs
              names' = M.insertWith (\_ old -> old) deadId (freshStateName "DEAD" (dNames d)) (dNames d)
-             trans1 = foldl' (\m (q, a) -> M.insert (q, a) deadId m) (dTrans d) missing
-             trans2 = foldl' (\m a -> M.insert (deadId, a) deadId m) trans1 as
+             trans1 = L.foldl' (\m (q, a) -> M.insert (q, a) deadId m) (dTrans d) missing
+             trans2 = L.foldl' (\m a -> M.insert (deadId, a) deadId m) trans1 as
          in d { dTrans = trans2, dNames = names', dDead = Just deadId }
 
 dfaReachable :: DFA -> S.Set Int
@@ -135,7 +136,7 @@ dfaReachable d = bfs (Seq.singleton (dStart d)) (S.singleton (dStart d))
       Seq.EmptyL -> vis
       q Seq.:< qs ->
         let nexts = [ t | a <- as, Just t <- [M.lookup (q, a) (dTrans d)], S.notMember t vis ]
-            vis'  = foldl' (flip S.insert) vis nexts
+            vis'  = L.foldl' (flip S.insert) vis nexts
         in bfs (qs Seq.>< Seq.fromList nexts) vis'
 
 nfaReachable :: NFA -> S.Set Int
@@ -150,7 +151,7 @@ nfaReachable n = bfs (Seq.singleton (nStart n)) (S.singleton (nStart n))
                     , t <- S.toList (M.findWithDefault S.empty (q, sym) (nTrans n))
                     , S.notMember t vis
                     ]
-            vis'  = foldl' (flip S.insert) vis nexts
+            vis'  = L.foldl' (flip S.insert) vis nexts
         in bfs (qs Seq.>< Seq.fromList nexts) vis'
 
 mealyReachable :: Mealy -> S.Set Int
@@ -161,7 +162,7 @@ mealyReachable m = bfs (Seq.singleton (mStart m)) (S.singleton (mStart m))
       Seq.EmptyL -> vis
       q Seq.:< qs ->
         let nexts = [ t | a <- as, Just (_, t) <- [M.lookup (q, a) (mTrans m)], S.notMember t vis ]
-            vis'  = foldl' (flip S.insert) vis nexts
+            vis'  = L.foldl' (flip S.insert) vis nexts
         in bfs (qs Seq.>< Seq.fromList nexts) vis'
 
 dfaPruneUnreachable :: DFA -> DFA
@@ -197,7 +198,7 @@ epsClosureWithEdges n initSet = bfs (Seq.fromList (S.toList initSet)) initSet []
         let targets  = S.toList (M.findWithDefault S.empty (q, Nothing) (nTrans n))
             newEdges = [ (q, t) | t <- targets ]
             newNodes = [ t | t <- targets, S.notMember t vis ]
-            vis'     = foldl' (flip S.insert) vis newNodes
+            vis'     = L.foldl' (flip S.insert) vis newNodes
         in bfs (qs Seq.>< Seq.fromList newNodes) vis' (reverse newEdges ++ edges)
 
 epsClosure :: NFA -> S.Set Int -> S.Set Int
@@ -210,7 +211,7 @@ nfaMove n qs a =
 nfaAccepts :: NFA -> String -> Bool
 nfaAccepts n str =
   let startSet = epsClosure n (S.singleton (nStart n))
-      finalSet = foldl' (\cur c -> epsClosure n (nfaMove n cur c)) startSet str
+      finalSet = L.foldl' (\cur c -> epsClosure n (nfaMove n cur c)) startSet str
   in not (S.null (S.intersection finalSet (nAccept n)))
 
 mealyRun :: Mealy -> String -> Either String String
@@ -261,7 +262,7 @@ determinizeWithLimit cap n
     bfs queue seen nextId tr = case Seq.viewl queue of
       Seq.EmptyL -> Right (seen, tr)
       (ss, sid) Seq.:< rest ->
-        case foldl' (step sid ss) (Right (rest, seen, nextId, tr)) as of
+        case L.foldl' (step sid ss) (Right (rest, seen, nextId, tr)) as of
           Left () -> Left ()
           Right (queue', seen', nextId', tr') -> bfs queue' seen' nextId' tr'
 
@@ -402,7 +403,7 @@ productDFA op d1Raw d2Raw =
         Seq.EmptyL -> (seen, tr)
         (pair, pid) Seq.:< rest ->
           let (queue', seen', nextId', tr') =
-                foldl' (step pid pair) (rest, seen, nextId, tr) as
+                L.foldl' (step pid pair) (rest, seen, nextId, tr) as
           in bfs queue' seen' nextId' tr'
 
       step pid (q1, q2) (qAcc, seen, nextId, tr) a =
@@ -433,7 +434,7 @@ productDFA op d1Raw d2Raw =
 
 concatNFA :: NFA -> NFA -> NFA
 concatNFA n1 n2 =
-  let offset = 1 + foldl' max (-1) (M.keys (nNames n1))
+  let offset = 1 + L.foldl' max (-1) (M.keys (nNames n1))
       shift q = q + offset
       names1 = M.map (\s -> "L_" ++ s) (nNames n1)
       names2 = M.fromList [ (shift q, "R_" ++ s) | (q, s) <- M.toList (nNames n2) ]
@@ -453,7 +454,7 @@ concatNFA n1 n2 =
 
 starNFA :: NFA -> NFA
 starNFA n =
-  let newStart = 1 + foldl' max (-1) (M.keys (nNames n))
+  let newStart = 1 + L.foldl' max (-1) (M.keys (nNames n))
       names'   = M.insert newStart (freshStateName "S_star" (nNames n)) (nNames n)
       startEps = M.singleton (newStart, Nothing) (S.singleton (nStart n))
       loopBack = M.fromListWith S.union
@@ -486,7 +487,7 @@ composeMealy m1 m2 =
         Seq.EmptyL -> (seen, tr)
         (pair, pid) Seq.:< rest ->
           let (queue', seen', nextId', tr') =
-                foldl' (step pid pair) (rest, seen, nextId, tr) as
+                L.foldl' (step pid pair) (rest, seen, nextId, tr) as
           in bfs queue' seen' nextId' tr'
 
       step pid (q1, q2) acc@(qAcc, seen, nextId, tr) a =
@@ -529,7 +530,7 @@ dfaIsEmpty d = bfs (Seq.singleton (dStart d, "")) (S.singleton (dStart d))
                         , Just t <- [M.lookup (q, a) (dTrans d)]
                         , S.notMember t vis
                         ]
-                vis' = foldl' (\s (t, _) -> S.insert t s) vis nexts
+                vis' = L.foldl' (\s (t, _) -> S.insert t s) vis nexts
             in bfs (qs Seq.>< Seq.fromList nexts) vis'
 
 dfaEquivalent :: DFA -> DFA -> Either String ()
@@ -553,7 +554,7 @@ dfaEquivalent d1Raw d2Raw =
                           , let t2 = dTrans d2 M.! (q2, a)
                           , S.notMember (t1, t2) vis
                           ]
-                  vis' = foldl' (\s (p, _) -> S.insert p s) vis nexts
+                  vis' = L.foldl' (\s (p, _) -> S.insert p s) vis nexts
               in bfs (qs Seq.>< Seq.fromList nexts) vis'
 
 dfaSubset :: DFA -> DFA -> Either String ()
@@ -581,7 +582,7 @@ dfaIsInfinite d =
         Seq.EmptyL -> vis
         q Seq.:< qs ->
           let prevs = filter (`S.notMember` vis) (M.findWithDefault [] q radj)
-              vis'  = foldl' (flip S.insert) vis prevs
+              vis'  = L.foldl' (flip S.insert) vis prevs
           in revBfs (qs Seq.>< Seq.fromList prevs) vis' radj
 
     hasCycle nodes adj = go nodes S.empty S.empty

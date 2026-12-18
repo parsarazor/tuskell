@@ -13,18 +13,19 @@ import Regex
 import Repl
 import Semantic
 import TM
-import Control.Exception (IOException, bracket, try)
+import Control.Exception (IOException, bracket, evaluate, try)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Control.Monad (unless)
 import Data.List (isInfixOf, isSuffixOf)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import GHC.IO.Encoding (setFileSystemEncoding, setLocaleEncoding, utf8)
+import GHC.IO.Handle (hDuplicate, hDuplicateTo)
 import System.CPUTime (getCPUTime)
 import System.Directory (canonicalizePath, createDirectory, createDirectoryLink, createFileLink, doesFileExist, getTemporaryDirectory, removeDirectoryRecursive, removeFile)
 import System.Exit (exitFailure, exitSuccess)
 import System.FilePath ((</>))
-import System.IO (hPutStrLn, stderr)
+import System.IO (IOMode(WriteMode), hClose, hFlush, hPutStrLn, stderr, withFile)
 
 type TestResult = Either String ()
 
@@ -126,6 +127,7 @@ main = do
     , ("Runtime: determinize cap makes project execution fail as an error", testDeterminizeRuntimeErrorHandling)
     , ("CFG: CYK decides nullable empty input without enumerating omissions", testCykNullableEmptyFast)
     , ("Runtime: failed determinize draw preserves the previous artifact", testDeterminizeFailurePreservesArtifact)
+    , ("REPL: internal ErrorCall is reported and prior environment survives", testReplInternalErrorRecovery)
     ]
 
 testMixedLanguages :: IO TestResult
@@ -1156,6 +1158,49 @@ testWatchObserverDeps = bracket createUniqueTempDir removeDirectoryRecursive $ \
     assertBool "missing import observed for recovery" (any ("missing.tsk" `isSuffixOf`) observed)
     assertBool "check succeeds after missing file created" okAfter
     assertBool "recheck observes all four imports" (length observed2 == 4)
+
+captureStderr :: IO a -> IO (a, String)
+captureStderr action = bracket createUniqueTempDir removeDirectoryRecursive $ \dir -> do
+  let path = dir </> "stderr.txt"
+  result <- withFile path WriteMode $ \tmpH ->
+    bracket (hDuplicate stderr)
+      (\old -> do
+        hFlush stderr
+        hDuplicateTo old stderr
+        hClose old)
+      (\_ -> do
+        hFlush stderr
+        hDuplicateTo tmpH stderr
+        r <- action
+        hFlush stderr
+        return r)
+  captured <- readFile path
+  _ <- evaluate (length captured)
+  return (result, captured)
+
+testReplInternalErrorRecovery :: IO TestResult
+testReplInternalErrorRecovery = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDir -> do
+  let st0 = newReplState (projectOutputPaths (baseDir </> "out"))
+  (st1, ok1) <- evalReplSnippet st0 $ unlines
+    [ "alphabet Bin = 0 1"
+    , "dfa Even : Bin"
+    , "  start accept state q0 0->q0 1->q1"
+    , "  state q1 0->q1 1->q0"
+    ]
+  let line = SourcePos "<test>" 1 1 "let Boom = Missing"
+      invalidInternalDecls = [DLet line "Boom" (EVar line "Missing")]
+  ((st2, ok2), errOut) <- captureStderr (evalReplStep st1 (rsSem st1) invalidInternalDecls)
+  (st3, ok3) <- evalReplSnippet st2 "test Even \"1010\""
+  return $ do
+    assertBool "initial REPL definition succeeds" ok1
+    assertBool "internal ErrorCall fails only the guarded step" (not ok2)
+    assertBool "internal error is reported" ("Internal error:" `isInfixOf` errOut)
+    assertBool "report identifies a Tuskell bug" ("Tuskell bug" `isInfixOf` errOut)
+    assertEq "previous runtime environment is preserved"
+      (describeRTEnv (rsRT st1)) (describeRTEnv (rsRT st2))
+    assertBool "prior machine remains usable after internal error" ok3
+    assertEq "environment remains stable through the follow-up command"
+      (describeRTEnv (rsRT st2)) (describeRTEnv (rsRT st3))
 
 testMultiDigitStateNames :: IO TestResult
 testMultiDigitStateNames = return $
