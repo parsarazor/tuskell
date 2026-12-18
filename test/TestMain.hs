@@ -121,6 +121,12 @@ main = do
     , ("Semantic: failed let definitions do not cascade undefined identifier errors", testFailedLetNoCascade)
     , ("Semantic: incomplete DFA emits one consolidated warning", testIncompleteDfaSingleWarning)
     , ("Semantic: failed let rebinding discards the stale type", testFailedRebindingPoisonsStaleType)
+    , ("PDA: to_pda membership uses CYK provenance without timeouts", testToPdaCykMembership)
+    , ("PDA: hand-written looping PDA still reports TIMEOUT", testHandwrittenPdaLoopTimeout)
+    , ("Automata: determinize cap permits k=17 and small-cap failure is reported", testDeterminizeStateCap)
+    , ("Runtime: determinize cap makes project execution fail as an error", testDeterminizeRuntimeErrorHandling)
+    , ("CFG: CYK decides nullable empty input without enumerating omissions", testCykNullableEmptyFast)
+    , ("Runtime: failed determinize draw preserves the previous artifact", testDeterminizeFailurePreservesArtifact)
     , ("REPL: internal ErrorCall is reported and prior environment survives", testReplInternalErrorRecovery)
     ]
 
@@ -1347,3 +1353,146 @@ testFailedRebindingPoisonsStaleType = return $ do
       , "let X = minimize(Nope)"
       , "let Y = cnf(X)"
       ]
+
+testToPdaCykMembership :: IO TestResult
+testToPdaCykMembership = bracket createUniqueTempDir removeDirectoryRecursive $ \dir -> do
+  let src = unlines
+        [ "alphabet AB = a b"
+        , "cfg E : AB"
+        , "  S -> S a | b"
+        , "let P = to_pda(E)"
+        , "test P \"baaaaaaaaaaaaaaa\""
+        , "test P \"a\""
+        , "run P \"a\""
+        , "assert rejects(P, \"a\")"
+        ]
+  case tokenize src >>= parseProgram of
+    Left err -> return (Left ("parse error: " ++ err))
+    Right ast -> do
+      res <- evalProgram dir ast
+      initRes <- writeStarterProjectTest (dir </> "cyk-pda-project") src
+      projectOk <- case initRes of
+        Left _   -> return False
+        Right () -> testProject (dir </> "cyk-pda-project")
+      let lg = erSessionLog res
+          note = "(decided by CYK on source grammar E)"
+      return $ do
+        assertBool "source has no semantic errors" (not (hasErrors (checkProgram ast)))
+        assertBool "to_pda membership checks must pass" (not (erFailed res))
+        assertBool "project suite is PASS rather than INCONCLUSIVE" projectOk
+        assertEq "CYK-decided PDA membership never counts a timeout" 0 (erTimeoutCount res)
+        assertEq "assert rejects is a completed verified check" 1 (erCheckCount res)
+        assertBool "long accepted input is accepted by CYK"
+          (("on \"baaaaaaaaaaaaaaa\" => ACCEPT " ++ note) `isInfixOf` lg)
+        assertBool "left-recursive nonmember is rejected by CYK"
+          (("on \"a\" => REJECT " ++ note) `isInfixOf` lg)
+        assertBool "assertion carries the CYK provenance note"
+          (("rejects(P, \"a\") => REJECT " ++ note) `isInfixOf` lg)
+
+testHandwrittenPdaLoopTimeout :: IO TestResult
+testHandwrittenPdaLoopTimeout = bracket createUniqueTempDir removeDirectoryRecursive $ \dir -> do
+  let src = unlines
+        [ "alphabet A = a"
+        , "pda Push : A"
+        , "  start state p eps,eps/X->p"
+        , "test Push \"\" limit 4"
+        ]
+  case tokenize src >>= parseProgram of
+    Left err -> return (Left ("parse error: " ++ err))
+    Right ast -> do
+      res <- evalProgram dir ast
+      return $ do
+        assertBool "hand-written PDA test type-checks" (not (hasErrors (checkProgram ast)))
+        assertEq "hand-written looping PDA still counts a timeout" 1 (erTimeoutCount res)
+        assertBool "hand-written looping PDA still prints TIMEOUT"
+          ("=> TIMEOUT (configs=" `isInfixOf` erSessionLog res)
+        assertBool "exploratory timeout is not rewritten to rejection"
+          (not ("=> REJECT" `isInfixOf` erSessionLog res))
+
+kthFromEndNFA :: Int -> NFA
+kthFromEndNFA k =
+  let states = [0 .. k]
+      names  = M.fromList [ (q, "q" ++ show q) | q <- states ]
+      trans  = M.fromListWith S.union
+        ( [ ((0, Just '0'), S.singleton 0)
+          , ((0, Just '1'), S.fromList [0, 1])
+          ] ++
+          [ ((i, Just c), S.singleton (i + 1))
+          | i <- [1 .. k - 1]
+          , c <- "01"
+          ] )
+  in NFA (S.fromList "01") 0 (S.singleton k) trans names
+
+kthFromEndNFASource :: Int -> String
+kthFromEndNFASource k = unlines $
+  [ "alphabet Bin = 0 1"
+  , "nfa N : Bin"
+  , "  start state q0 0->q0 1->q0 1->q1"
+  ] ++
+  [ "  state q" ++ show i ++ " 0->q" ++ show (i + 1) ++ " 1->q" ++ show (i + 1)
+  | i <- [1 .. k - 1]
+  ] ++
+  [ "  accept state q" ++ show k ]
+
+kthFromEndSource :: Int -> String
+kthFromEndSource k = kthFromEndNFASource k ++ "let D = determinize(N)\n"
+
+testDeterminizeStateCap :: IO TestResult
+testDeterminizeStateCap = return $ do
+  case determinizeWithLimit defaultDeterminizeStateCap (kthFromEndNFA 17) of
+    Left err -> Left ("k=17 subset construction must fit the default cap: " ++ err)
+    Right d  -> assertEq "k=17 yields exactly 2^17 reachable subsets" 131072 (dfaStateCount d)
+  case determinizeWithLimit 32 (kthFromEndNFA 5) of
+    Left err -> Left ("k=5 must fit an exact 32-state cap: " ++ err)
+    Right d  -> assertEq "exact cap boundary is allowed" 32 (dfaStateCount d)
+  case determinizeWithLimit 16 (kthFromEndNFA 5) of
+    Right d -> Left ("small cap must fail before producing " ++ show (dfaStateCount d) ++ " states")
+    Left err -> do
+      assertBool "small-cap error names the configured cap" ("exceeded 16 DFA states" `isInfixOf` err)
+      assertBool "small-cap error explains the exponential construction" ("exponential" `isInfixOf` err)
+
+testDeterminizeRuntimeErrorHandling :: IO TestResult
+testDeterminizeRuntimeErrorHandling = bracket createUniqueTempDir removeDirectoryRecursive $ \baseDir -> do
+  let projDir = baseDir </> "det-cap-project"
+      src     = kthFromEndSource 19
+  initRes <- writeStarterProjectTest projDir src
+  case initRes of
+    Left err -> return (Left ("project setup failed: " ++ err))
+    Right () -> do
+      projectOk <- testProject projDir
+      return (assertBool "determinize cap overflow must make project tests ERROR/nonzero" (not projectOk))
+
+testCykNullableEmptyFast :: IO TestResult
+testCykNullableEmptyFast = return $
+  case cykParse nullableGrammar "" of
+    Just (PTEps "S") -> Right ()
+    other -> Left ("nullable grammar must accept the empty string without CNF subset enumeration, got " ++ show other)
+  where
+    nullableNames = [ "A" ++ show i | i <- [1 .. 40 :: Int] ]
+    nullableGrammar = CFG
+      { cfgAlpha = S.singleton 'a'
+      , cfgStart = "S"
+      , cfgNonTerms = S.fromList ("S" : nullableNames)
+      , cfgRules = ("S", map GNT nullableNames) : [ (nt, []) | nt <- nullableNames ]
+      }
+
+testDeterminizeFailurePreservesArtifact :: IO TestResult
+testDeterminizeFailurePreservesArtifact = bracket createUniqueTempDir removeDirectoryRecursive $ \dir -> do
+  let src = kthFromEndNFASource 19 ++ unlines
+        [ "draw N \"Same\""
+        , "draw determinize(N) \"Same\""
+        ]
+  case tokenize src >>= parseProgram of
+    Left err -> return (Left ("parse error: " ++ err))
+    Right ast -> do
+      res <- evalProgram dir ast
+      let dotPath = dir </> "Same.dot"
+      exists <- doesFileExist dotPath
+      contents <- if exists then readFile dotPath else return ""
+      length contents `seq` return $ do
+        assertEq "failed determinize draw stops execution as a runtime error" ExecutionError (erStatus res)
+        assertBool "runtime error names the determinize state cap"
+          ("determinize(N) exceeded 200000 DFA states" `isInfixOf` erSessionLog res)
+        assertBool "the first draw artifact still exists" exists
+        assertBool "failed overwrite preserves the original graph"
+          ("digraph \"N\"" `isInfixOf` contents)

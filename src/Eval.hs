@@ -1,3 +1,5 @@
+{-# LANGUAGE ScopedTypeVariables #-}
+
 module Eval
   ( EvalResult(..)
   , EvalStatus(..)
@@ -12,6 +14,8 @@ module Eval
   , evalProgram
   , evalProgramWithPaths
   , evalDeclsFrom
+  , TuskellRuntimeError(..)
+  , tryEval
   ) where
 
 import AST
@@ -23,10 +27,10 @@ import TM
 import Decide
 import Dot
 import Trace
-import Control.Exception (try)
+import Control.Exception (Exception, SomeAsyncException, SomeException, displayException, fromException, throw, throwIO, try)
 import Control.Monad (foldM)
 import Data.Char (isAlphaNum)
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import System.Directory (createDirectoryIfMissing, pathIsSymbolicLink)
@@ -38,7 +42,7 @@ data Value
   | VNFA   NFA
   | VMealy Mealy
   | VCFG   CFG
-  | VPDA   PDA
+  | VPDA   PDA (Maybe (String, CFG))
   | VTM    TM
   | VPCP   PCP
   | VSAT   SAT
@@ -47,6 +51,26 @@ data Value
 -- Keep the most severe outcome when evaluation continues after a failed check.
 data EvalStatus = Completed | AssertionTimeout | CheckFailed | ExecutionError
   deriving (Eq, Ord, Show)
+
+newtype TuskellRuntimeError = TuskellRuntimeError String
+  deriving (Eq, Show)
+
+instance Exception TuskellRuntimeError
+
+tryEval :: forall a. IO a -> IO (Either String a)
+tryEval action = do
+  res <- try action :: IO (Either SomeException a)
+  case res of
+    Right x -> return (Right x)
+    Left ex
+      | isJust (fromException ex :: Maybe SomeAsyncException) -> throwIO ex
+      | otherwise -> return $ case fromException ex of
+          Just (TuskellRuntimeError msg) -> Left msg
+          Nothing -> Left ("Internal error: " ++ displayException ex
+                           ++ "\nThis is a Tuskell bug; please report it.")
+
+runtimeErrorAt :: Line -> String -> a
+runtimeErrorAt ln msg = throw (TuskellRuntimeError (formatAt ln ("[RUNTIME ERROR] " ++ msg)))
 
 data RTEnv = RTEnv
   { rtAlphas       :: M.Map String (S.Set Char)
@@ -95,9 +119,9 @@ forceRTEnvForDecls decls env =
   env
   where
     alphaKeys = S.toList (S.fromList [ fromMaybe defaultAlphaKey mName | DAlphabet _ mName _ <- decls ])
-    alphaEntries = [ (key, rtAlphas env M.! key) | key <- alphaKeys ]
+    alphaEntries = [ (key, v) | key <- alphaKeys, Just v <- [M.lookup key (rtAlphas env)] ]
     varNames = S.toList (S.fromList (concatMap boundName decls))
-    varEntries = [ (name, rtVars env M.! name) | name <- varNames ]
+    varEntries = [ (name, v) | name <- varNames, Just v <- [M.lookup name (rtVars env)] ]
 
     boundName (DMachine _ _ name _ _ _) = [name]
     boundName (DCFG _ name _ _)          = [name]
@@ -187,7 +211,7 @@ buildMachine kind inAlpha outAlpha states =
                [ (idMap M.! sdName st, [PDATrans (tdSym td) (tdPop td) (splitPush (fromMaybe "" (tdOut td))) (idMap M.! tgt)])
                | st <- states, td <- sdTrans st, tgt <- tdTargets td
                ]
-         in VPDA (PDA inAlpha startId accSet trans names)
+         in VPDA (PDA inAlpha startId accSet trans names) Nothing
        KTM ->
          let trans = M.fromListWith (++)
                [ ((idMap M.! sdName st, c), [TMTrans wCh (toDir d) (idMap M.! tgt)])
@@ -216,10 +240,13 @@ buildCFG alpha decls =
       rules = [ (crLhs r, map toGSym alt) | r <- decls, alt <- crAlts r ]
   in CFG alpha startNT lhsSet rules
 
-valueAsDFA :: Value -> DFA
-valueAsDFA (VDFA d) = d
-valueAsDFA (VNFA n) = determinize n
-valueAsDFA _        = error "Internal type error: expected DFA/NFA"
+valueAsDFAAt :: Line -> String -> Value -> DFA
+valueAsDFAAt _ _ (VDFA d) = d
+valueAsDFAAt ln operation (VNFA n) =
+  case determinizeWithLimit defaultDeterminizeStateCap n of
+    Right d  -> d
+    Left _   -> runtimeErrorAt ln (determinizeLimitMessage operation defaultDeterminizeStateCap)
+valueAsDFAAt _ _ _        = error "Internal type error: expected DFA/NFA"
 
 valueAsNFA :: Value -> NFA
 valueAsNFA (VNFA n) = n
@@ -234,33 +261,37 @@ evalExpr env (ERegex _ mAlpha pat) =
   in case regexToNFA alpha pat of
        Right n  -> VNFA n
        Left err -> error ("Internal regex error: " ++ err)
-evalExpr env (EDeterminize _ e) =
+evalExpr env (EDeterminize ln e) =
   case evalExpr env e of
     VDFA d -> VDFA d
-    VNFA n -> VDFA (determinize n)
+    v@VNFA{} -> VDFA (valueAsDFAAt ln ("determinize(" ++ exprLabel e ++ ")") v)
     v      -> v
-evalExpr env (EMinimize _ e) =
+evalExpr env (EMinimize ln e) =
   case evalExpr env e of
     VMealy m -> VMealy (minimizeMealy m)
-    other    -> VDFA (minimize (valueAsDFA other))
+    other    -> VDFA (minimize (valueAsDFAAt ln ("determinize required by minimize(" ++ exprLabel e ++ ")") other))
 evalExpr env (ECNF _ e) =
   case evalExpr env e of
     VCFG g -> VCFG (toCNF g)
     _      -> error "Internal type error: cnf() requires CFG"
 evalExpr env (EToPDA _ e) =
   case evalExpr env e of
-    VCFG g -> VPDA (cfgToPDA g)
+    VCFG g -> VPDA (cfgToPDA g) (Just (exprLabel e, g))
     _      -> error "Internal type error: to_pda() requires CFG"
-evalExpr env (EComplement _ e) =
-  VDFA (complementDFA (valueAsDFA (evalExpr env e)))
+evalExpr env (EComplement ln e) =
+  VDFA (complementDFA (valueAsDFAAt ln ("determinize required by complement") (evalExpr env e)))
 evalExpr env (EStar _ e) =
   VNFA (starNFA (valueAsNFA (evalExpr env e)))
 evalExpr env (EConcat _ e1 e2) =
   VNFA (concatNFA (valueAsNFA (evalExpr env e1)) (valueAsNFA (evalExpr env e2)))
-evalExpr env (EIntersect _ e1 e2) =
-  VDFA (productDFA (&&) (valueAsDFA (evalExpr env e1)) (valueAsDFA (evalExpr env e2)))
-evalExpr env (EUnion _ e1 e2) =
-  VDFA (productDFA (||) (valueAsDFA (evalExpr env e1)) (valueAsDFA (evalExpr env e2)))
+evalExpr env (EIntersect ln e1 e2) =
+  VDFA (productDFA (&&)
+         (valueAsDFAAt ln "determinize required by intersection" (evalExpr env e1))
+         (valueAsDFAAt ln "determinize required by intersection" (evalExpr env e2)))
+evalExpr env (EUnion ln e1 e2) =
+  VDFA (productDFA (||)
+         (valueAsDFAAt ln "determinize required by union" (evalExpr env e1))
+         (valueAsDFAAt ln "determinize required by union" (evalExpr env e2)))
 evalExpr env (ECompose _ e1 e2) =
   case (evalExpr env e1, evalExpr env e2) of
     (VMealy m1, VMealy m2) -> VMealy (composeMealy m1 m2)
@@ -288,7 +319,7 @@ describeVal (VDFA d)   = "DFA (" ++ show (dfaStateCount d) ++ " states)"
 describeVal (VNFA n)   = "NFA (" ++ show (nfaStateCount n) ++ " states)"
 describeVal (VMealy m) = "Mealy (" ++ show (mealyStateCount m) ++ " states)"
 describeVal (VCFG g)   = "CFG (" ++ show (cfgRuleCount g) ++ " rules)"
-describeVal (VPDA p)   = "PDA (" ++ show (pdaStateCount p) ++ " states)"
+describeVal (VPDA p _) = "PDA (" ++ show (pdaStateCount p) ++ " states)"
 describeVal (VTM t)    = "TM (" ++ show (tmStateCount t) ++ " states)"
 describeVal (VPCP p)   = "PCP (" ++ show (length (pcpTiles p)) ++ " tiles)"
 describeVal (VSAT s)   = "SAT (" ++ show (length (satClauses s)) ++ " clauses)"
@@ -300,7 +331,7 @@ evalProgramWithPaths :: OutputPaths -> Program -> IO EvalResult
 evalProgramWithPaths paths decls = do
   createDirectoryIfMissing True (opLogDir paths)
   createDirectoryIfMissing True (opImageDir paths)
-  finalEnv <- foldM (stepDecl paths) emptyRTEnv decls
+  finalEnv <- evalDeclsCatchingRuntime paths emptyRTEnv decls
   let sessionText = unlines (reverse (rtLogs finalEnv))
       sessionPath = opLogDir paths </> "session.log"
   writeFile sessionPath sessionText
@@ -317,7 +348,20 @@ evalDeclsFrom :: OutputPaths -> RTEnv -> Program -> IO RTEnv
 evalDeclsFrom paths env decls = do
   createDirectoryIfMissing True (opLogDir paths)
   createDirectoryIfMissing True (opImageDir paths)
-  foldM (stepDecl paths) (env { rtStatus = Completed, rtCheckCount = 0, rtTimeoutCount = 0 }) decls
+  evalDeclsCatchingRuntime paths (env { rtStatus = Completed, rtCheckCount = 0, rtTimeoutCount = 0 }) decls
+
+evalDeclsCatchingRuntime :: OutputPaths -> RTEnv -> Program -> IO RTEnv
+evalDeclsCatchingRuntime paths env decls = fst <$> foldM step (env, False) decls
+  where
+    step (acc, stopped) decl
+      | stopped = return (acc, True)
+      | otherwise = do
+          res <- try (stepDecl paths acc decl)
+          case res of
+            Right acc' -> return (acc', False)
+            Left (TuskellRuntimeError err) -> do
+              acc' <- emitLine err (acc { rtStatus = ExecutionError })
+              return (acc', True)
 
 stepDecl :: OutputPaths -> RTEnv -> Decl -> IO RTEnv
 stepDecl _ env (DImport _ _) = return env
@@ -405,13 +449,21 @@ stepDecl _ env0 (DTest ln expr inp mExp mLim) = do
       let ok = case cykParse g inp of Just _ -> True; Nothing -> False
       in emitLine ("[TEST] line " ++ show ln ++ ": " ++ lbl ++ " (CYK) on " ++ show inp
                    ++ " => " ++ if ok then "ACCEPT" else "REJECT") env
-    VPDA p ->
-      let res = runPDA lim p inp
-          verdict = if pdaTimedOut res then "TIMEOUT" else if pdaAccepted res then "ACCEPT" else "REJECT"
-      in emitLine ("[TEST] line " ++ show ln ++ ": " ++ lbl ++ " (PDA) on " ++ show inp
-                   ++ " => " ++ verdict ++ " (configs=" ++ show (pdaConfigsUsed res)
-                   ++ ", max_stack=" ++ show (pdaMaxStack res) ++ ")")
-                   (if pdaTimedOut res then markTimeout env else env)
+    VPDA p prov ->
+      case prov of
+        Just (sourceName, g) ->
+          let ok = case cykParse g inp of Just _ -> True; Nothing -> False
+              verdict = if ok then "ACCEPT" else "REJECT"
+          in emitLine ("[TEST] line " ++ show ln ++ ": " ++ lbl ++ " (PDA) on " ++ show inp
+                       ++ " => " ++ verdict
+                       ++ " (decided by CYK on source grammar " ++ sourceName ++ ")") env
+        Nothing ->
+          let res = runPDA lim p inp
+              verdict = if pdaTimedOut res then "TIMEOUT" else if pdaAccepted res then "ACCEPT" else "REJECT"
+          in emitLine ("[TEST] line " ++ show ln ++ ": " ++ lbl ++ " (PDA) on " ++ show inp
+                       ++ " => " ++ verdict ++ " (configs=" ++ show (pdaConfigsUsed res)
+                       ++ ", max_stack=" ++ show (pdaMaxStack res) ++ ")")
+                       (if pdaTimedOut res then markTimeout env else env)
     VTM tm ->
       let res = runTM lim tm inp
           verdict = case tmrVerdict res of
@@ -434,7 +486,9 @@ stepDecl _ env0 (DAssert ln akind) =
           Right () -> emitLine ("[ASSERT PASS] line " ++ show ln ++ ": equiv(" ++ exprLabel e1 ++ ", " ++ exprLabel e2 ++ ") => EQUIVALENT") env
           Left w   -> emitFail ln ("[ASSERT FAIL] equiv(" ++ exprLabel e1 ++ ", " ++ exprLabel e2 ++ ") => NOT EQUIVALENT (witness: " ++ show w ++ ")") env
       (v1, v2) ->
-        case dfaEquivalent (valueAsDFA v1) (valueAsDFA v2) of
+        case dfaEquivalent
+               (valueAsDFAAt ln "determinize required by equiv" v1)
+               (valueAsDFAAt ln "determinize required by equiv" v2) of
           Right () -> emitLine ("[ASSERT PASS] line " ++ show ln ++ ": equiv(" ++ exprLabel e1 ++ ", " ++ exprLabel e2 ++ ") => EQUIVALENT") env
           Left w   -> emitFail ln ("[ASSERT FAIL] equiv(" ++ exprLabel e1 ++ ", " ++ exprLabel e2 ++ ") => NOT EQUIVALENT (witness: " ++ show w ++ ")") env
 
@@ -445,7 +499,7 @@ stepDecl _ env0 (DAssert ln akind) =
           then emitLine ("[ASSERT PASS] line " ++ show ln ++ ": empty(" ++ exprLabel e ++ ") => EMPTY (E_CFG)") env
           else emitFail ln ("[ASSERT FAIL] empty(" ++ exprLabel e ++ ") => NON-EMPTY (E_CFG)") env
       v ->
-        case dfaIsEmpty (valueAsDFA v) of
+        case dfaIsEmpty (valueAsDFAAt ln "determinize required by empty" v) of
           Nothing -> emitLine ("[ASSERT PASS] line " ++ show ln ++ ": empty(" ++ exprLabel e ++ ") => EMPTY (E_DFA)") env
           Just w  -> emitFail ln ("[ASSERT FAIL] empty(" ++ exprLabel e ++ ") => NON-EMPTY (witness: " ++ show w ++ ")") env
 
@@ -456,17 +510,19 @@ stepDecl _ env0 (DAssert ln akind) =
           then emitLine ("[ASSERT PASS] line " ++ show ln ++ ": nonempty(" ++ exprLabel e ++ ") => NON-EMPTY (E_CFG)") env
           else emitFail ln ("[ASSERT FAIL] nonempty(" ++ exprLabel e ++ ") => EMPTY (E_CFG)") env
       v ->
-        case dfaIsEmpty (valueAsDFA v) of
+        case dfaIsEmpty (valueAsDFAAt ln "determinize required by nonempty" v) of
           Just w  -> emitLine ("[ASSERT PASS] line " ++ show ln ++ ": nonempty(" ++ exprLabel e ++ ") => NON-EMPTY (witness: " ++ show w ++ ")") env
           Nothing -> emitFail ln ("[ASSERT FAIL] nonempty(" ++ exprLabel e ++ ") => EMPTY") env
 
   ASubset e1 e2 ->
-    case dfaSubset (valueAsDFA (evalExpr env e1)) (valueAsDFA (evalExpr env e2)) of
+    case dfaSubset
+           (valueAsDFAAt ln "determinize required by subset" (evalExpr env e1))
+           (valueAsDFAAt ln "determinize required by subset" (evalExpr env e2)) of
       Right () -> emitLine ("[ASSERT PASS] line " ++ show ln ++ ": subset(" ++ exprLabel e1 ++ ", " ++ exprLabel e2 ++ ") => TRUE") env
       Left w   -> emitFail ln ("[ASSERT FAIL] subset(" ++ exprLabel e1 ++ ", " ++ exprLabel e2 ++ ") => FALSE (counterexample: " ++ show w ++ ")") env
 
   AInfinite e ->
-    if dfaIsInfinite (valueAsDFA (evalExpr env e))
+    if dfaIsInfinite (valueAsDFAAt ln "determinize required by infinite" (evalExpr env e))
       then emitLine ("[ASSERT PASS] line " ++ show ln ++ ": infinite(" ++ exprLabel e ++ ") => INFINITE") env
       else emitFail ln ("[ASSERT FAIL] infinite(" ++ exprLabel e ++ ") => FINITE") env
 
@@ -486,11 +542,11 @@ stepDecl paths env (DDraw _ expr mCustom) = do
     VDFA d   -> drawDot lbl imgBase (dfaToDot lbl S.empty S.empty d) env
     VNFA n   -> drawDot lbl imgBase (nfaToDot lbl S.empty S.empty n) env
     VMealy m -> drawDot lbl imgBase (mealyToDot lbl S.empty S.empty m) env
-    VPDA p   -> drawDot lbl imgBase (pdaToDot lbl S.empty S.empty p) env
+    VPDA p _ -> drawDot lbl imgBase (pdaToDot lbl S.empty S.empty p) env
     VTM tm   -> drawDot lbl imgBase (tmToDot lbl S.empty S.empty tm) env
     VCFG g   -> do
       let txtPath = logPrefix ++ "_cfg.txt"
-      writeFile txtPath (formatCFG g ++ "\n--- CNF ---\n" ++ formatCFG (toCNF g))
+      writeFileStrict txtPath (formatCFG g ++ "\n--- CNF ---\n" ++ formatCFG (toCNF g))
       emitLine ("[DRAW] " ++ lbl ++ " (CFG) -> wrote grammar & CNF to " ++ txtPath) env
     _        -> emitLine ("[DRAW] skipped unsupported type for " ++ lbl) env
 
@@ -520,47 +576,47 @@ stepDecl paths env (DTrace ln expr inp mLogPath mLim) =
             VDFA d -> do
               let tr = traceDFA lbl d inp
                   lt = formatTraceLog tr
-              writeFile logFile lt
+              writeFileStrict logFile lt
               gRes <- exportGraph graphBase (dfaToDot (lbl ++ " [trace: " ++ inp ++ "]") (trVisitedNodes tr) (trVisitedEdges tr) d)
               finishTrace lbl inp (if trAccepted tr then "ACCEPT" else "REJECT") logFile gRes lt env
             VNFA n -> do
               let tr = traceNFA lbl n inp
                   lt = formatTraceLog tr
-              writeFile logFile lt
+              writeFileStrict logFile lt
               gRes <- exportGraph graphBase (nfaToDot (lbl ++ " [trace: " ++ inp ++ "]") (trVisitedNodes tr) (trVisitedEdges tr) n)
               finishTrace lbl inp (if trAccepted tr then "ACCEPT" else "REJECT") logFile gRes lt env
             VMealy m -> do
               let tr = traceMealy lbl m inp
                   lt = formatTraceLog tr
-              writeFile logFile lt
+              writeFileStrict logFile lt
               gRes <- exportGraph graphBase (mealyToDot (lbl ++ " [trace: " ++ inp ++ "]") (trVisitedNodes tr) (trVisitedEdges tr) m)
               finishTrace lbl inp ("OUT=" ++ show (fromMaybe "" (trOutput tr))) logFile gRes lt env
             VCFG g -> do
               let mTree = cykParse g inp
                   lt    = formatCFGTraceLog lbl g inp mTree
-              writeFile logFile lt
+              writeFileStrict logFile lt
               gRes <- case mTree of
                 Just pt -> exportGraph parseBase (parseTreeToDot (lbl ++ " parse(" ++ inp ++ ")") pt)
                 Nothing -> return (Left "no parse tree (rejected)")
               finishTrace lbl inp (maybe "REJECT" (const "ACCEPT") mTree) logFile gRes lt env
-            VPDA p -> do
+            VPDA p _ -> do
               let res = runPDA lim p inp
                   lt  = formatPDATraceLog lbl p inp res
                   verd = if pdaTimedOut res then "TIMEOUT" else if pdaAccepted res then "ACCEPT" else "REJECT"
-              writeFile logFile lt
+              writeFileStrict logFile lt
               gRes <- exportGraph graphBase (pdaToDot (lbl ++ " [trace: " ++ inp ++ "]") (pdaVisitedNodes res) (pdaVisitedEdges res) p)
               finishTrace lbl inp verd logFile gRes lt (if pdaTimedOut res then markTimeout env else env)
             VTM tm -> do
               let res  = runTM lim tm inp
                   lt   = formatTMTraceLog lbl tm inp res
                   verd = show (tmrVerdict res)
-              writeFile logFile lt
+              writeFileStrict logFile lt
               gRes <- exportGraph graphBase (tmToDot (lbl ++ " [trace: " ++ inp ++ "]") (tmrVisitedNodes res) (tmrVisitedEdges res) tm)
               finishTrace lbl inp verd logFile gRes lt (recordTM res env)
             _ -> emitLine ("[TRACE] unsupported type for " ++ lbl) env
 
 stepDecl _ env (DToRegex ln expr) = do
-  let d   = minimize (valueAsDFA (evalExpr env expr))
+  let d   = minimize (valueAsDFAAt ln "determinize required by to_regex" (evalExpr env expr))
       reg = dfaToRegex d
   emitLine ("[REGEX] line " ++ show ln ++ ": to_regex(" ++ exprLabel expr ++ ") => " ++ reg) env
 
@@ -571,7 +627,7 @@ stepDecl paths env (DSolve _ name mLim) =
           res = solvePCP lim pcp
           lt  = formatPCPLog pcp lim res
           lf  = opLogDir paths </> (sanitize name ++ "_pcp.log")
-      writeFile lf lt
+      writeFileStrict lf lt
       let summary = case res of
             PCPMatch sol -> "[SOLVE PCP] " ++ name ++ " => MATCH " ++ show (pcpIndices sol)
                          ++ " (" ++ pcpMatched sol ++ ") [saved " ++ lf ++ "]"
@@ -585,7 +641,7 @@ stepDecl paths env (DSolve _ name mLim) =
       let res = solveSAT sat
           lt  = formatSATLog sat res
           lf  = opLogDir paths </> (sanitize name ++ "_sat.log")
-      writeFile lf lt
+      writeFileStrict lf lt
       let summary = case res of
             SATUnsat -> "[SOLVE SAT] " ++ name ++ " => UNSATISFIABLE [saved " ++ lf ++ "]"
             SATModel envM ->
@@ -603,11 +659,11 @@ stepDecl paths env (DReduce _ name _ mCustom) =
           imgBase  = opImageDir paths </> baseName
           lf       = opLogDir paths </> (baseName ++ ".log")
           lt       = formatCliqueLog red
-      writeFile lf lt
+      writeFileStrict lf lt
       gRes <- if length (crNodes red) > 60 || length (crEdges red) > 400
                 then do
                   let dotFile = imgBase ++ ".dot"
-                  writeFile dotFile (cliqueToDot red)
+                  writeFileStrict dotFile (cliqueToDot red)
                   return (Left ("wrote " ++ dotFile ++ " (skipped PNG rendering for large dense graph)"))
                 else exportGraph imgBase (cliqueToDot red)
       let gInfo = case gRes of Right p -> p; Left s -> s
@@ -634,7 +690,7 @@ stepDecl paths env (DProfile _ expr inputs mLim) = do
               in sample (tmTimedOut r) (s, length s, vd, tmrSteps r, tmrCellsUsed r)
             | s <- inputs ]
           )
-        VPDA p ->
+        VPDA p _ ->
           ( "PDA"
           , [ let r = runPDA lim p s
                   vd = if pdaTimedOut r then "TIMEOUT" else if pdaAccepted r then "ACCEPT" else "REJECT"
@@ -655,7 +711,7 @@ stepDecl paths env (DProfile _ expr inputs mLim) = do
       lt = formatProfileLog lbl kind (map snd samples)
       timeouts = length (filter fst samples)
       lf = opLogDir paths </> (sanitize lbl ++ "_profile.log")
-  writeFile lf lt
+  writeFileStrict lf lt
   putStrLn $ "[PROFILE] " ++ lbl ++ " (" ++ kind ++ ") saved to " ++ lf
   putStr lt
   return (logLine lt env { rtTimeoutCount = rtTimeoutCount env + timeouts })
@@ -709,23 +765,28 @@ evalMembershipAssert ln expectAccept expr inp mLim env = do
       lbl  = exprLabel expr
       name = if expectAccept then "accepts" else "rejects"
       hdr  = name ++ "(" ++ lbl ++ ", " ++ show inp ++ ")"
-      checkBool actual =
+      checkBool actual note =
         if actual == expectAccept
-          then emitLine ("[ASSERT PASS] line " ++ show ln ++ ": " ++ hdr ++ " => " ++ if actual then "ACCEPT" else "REJECT") env
-          else emitFail ln ("[ASSERT FAIL] " ++ hdr ++ " => " ++ if actual then "ACCEPT" else "REJECT") env
+          then emitLine ("[ASSERT PASS] line " ++ show ln ++ ": " ++ hdr ++ " => " ++ (if actual then "ACCEPT" else "REJECT") ++ note) env
+          else emitFail ln ("[ASSERT FAIL] " ++ hdr ++ " => " ++ (if actual then "ACCEPT" else "REJECT") ++ note) env
   case v of
-    VDFA d -> checkBool (dfaAccepts d inp)
-    VNFA n -> checkBool (nfaAccepts n inp)
-    VCFG g -> checkBool (case cykParse g inp of Just _ -> True; Nothing -> False)
-    VPDA p ->
-      let res = runPDA lim p inp
-      in if pdaTimedOut res
-           then emitInconclusive ln ("[ASSERT INCONCLUSIVE] " ++ hdr ++ " => TIMEOUT(" ++ show lim ++ ")") env
-           else checkBool (pdaAccepted res)
+    VDFA d -> checkBool (dfaAccepts d inp) ""
+    VNFA n -> checkBool (nfaAccepts n inp) ""
+    VCFG g -> checkBool (case cykParse g inp of Just _ -> True; Nothing -> False) ""
+    VPDA p prov ->
+      case prov of
+        Just (sourceName, g) ->
+          let ok = case cykParse g inp of Just _ -> True; Nothing -> False
+          in checkBool ok (" (decided by CYK on source grammar " ++ sourceName ++ ")")
+        Nothing ->
+          let res = runPDA lim p inp
+          in if pdaTimedOut res
+               then emitInconclusive ln ("[ASSERT INCONCLUSIVE] " ++ hdr ++ " => TIMEOUT(" ++ show lim ++ ")") env
+               else checkBool (pdaAccepted res) ""
     VTM tm ->
       let res = runTM lim tm inp
       in case tmrVerdict res of
-           TMAccept    -> checkBool True
-           TMReject    -> checkBool False
+           TMAccept    -> checkBool True ""
+           TMReject    -> checkBool False ""
            TMTimeout k -> emitInconclusive ln ("[ASSERT INCONCLUSIVE] " ++ hdr ++ " => TIMEOUT(" ++ show k ++ ")") env
     _ -> emitFail ln ("[ASSERT FAIL] cannot run '" ++ name ++ "' on " ++ describeVal v) env

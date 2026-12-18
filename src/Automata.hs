@@ -21,6 +21,9 @@ module Automata
   , epsClosureWithEdges
   , nfaMove
   , determinize
+  , determinizeWithLimit
+  , defaultDeterminizeStateCap
+  , determinizeLimitMessage
   , minimize
   , minimizeMealy
   , complementDFA
@@ -221,45 +224,64 @@ mealyRun m = go (mStart m) []
         Just (outStr, nxt) -> go nxt (outStr : acc) cs
         Nothing -> Left $ "Halted: no transition from state '" ++ sname q ++ "' on '" ++ [c] ++ "'"
 
+defaultDeterminizeStateCap :: Int
+defaultDeterminizeStateCap = 200000
+
+determinizeLimitMessage :: String -> Int -> String
+determinizeLimitMessage operation cap =
+  operation ++ " exceeded " ++ show cap
+  ++ " DFA states (subset construction is exponential in the worst case)"
+
 determinize :: NFA -> DFA
-determinize n =
-  let alpha    = nAlpha n
-      as       = S.toList alpha
-      startSet = epsClosure n (S.singleton (nStart n))
-      initMap  = M.singleton startSet 0
-      (idMap, transMap) = bfs (Seq.singleton (startSet, 0)) initMap 1 M.empty
+determinize n = either error id (determinizeWithLimit defaultDeterminizeStateCap n)
 
-      bfs queue seen nextId tr = case Seq.viewl queue of
-        Seq.EmptyL -> (seen, tr)
-        (ss, sid) Seq.:< rest ->
-          let (queue', seen', nextId', tr') =
-                L.foldl' (step sid ss) (rest, seen, nextId, tr) as
-          in bfs queue' seen' nextId' tr'
+determinizeWithLimit :: Int -> NFA -> Either String DFA
+determinizeWithLimit cap n
+  | cap < 1   = Left (determinizeLimitMessage "determinize" cap)
+  | otherwise =
+      case bfs (Seq.singleton (startSet, 0)) initMap 1 M.empty of
+        Left () -> Left (determinizeLimitMessage "determinize" cap)
+        Right (idMap, transMap) ->
+          let subsetName ss
+                | S.null ss = "DEAD"
+                | otherwise =
+                    "{" ++ intercalate "," [ M.findWithDefault ("q" ++ show q) q (nNames n)
+                                           | q <- S.toList ss ] ++ "}"
 
-      step sid ss (qAcc, seen, nextId, tr) a =
+              namesMap = M.fromList [ (sid, subsetName ss) | (ss, sid) <- M.toList idMap ]
+              accSet   = S.fromList [ sid | (ss, sid) <- M.toList idMap
+                                          , not (S.null (S.intersection ss (nAccept n))) ]
+              rawDFA   = DFA alpha 0 accSet transMap namesMap Nothing
+          in Right (rawDFA { dDead = detectDeadState rawDFA })
+  where
+    alpha    = nAlpha n
+    as       = S.toList alpha
+    startSet = epsClosure n (S.singleton (nStart n))
+    initMap  = M.singleton startSet 0
+
+    bfs queue seen nextId tr = case Seq.viewl queue of
+      Seq.EmptyL -> Right (seen, tr)
+      (ss, sid) Seq.:< rest ->
+        case L.foldl' (step sid ss) (Right (rest, seen, nextId, tr)) as of
+          Left () -> Left ()
+          Right (queue', seen', nextId', tr') -> bfs queue' seen' nextId' tr'
+
+    step sid ss acc a = case acc of
+      Left () -> Left ()
+      Right (qAcc, seen, nextId, tr) ->
         let nxtSet = epsClosure n (nfaMove n ss a)
         in case M.lookup nxtSet seen of
              Just tid ->
-               (qAcc, seen, nextId, M.insert (sid, a) tid tr)
-             Nothing ->
-               let tid = nextId
-               in ( qAcc Seq.|> (nxtSet, tid)
-                  , M.insert nxtSet tid seen
-                  , nextId + 1
-                  , M.insert (sid, a) tid tr
-                  )
-
-      subsetName ss
-        | S.null ss = "DEAD"
-        | otherwise =
-            "{" ++ intercalate "," [ M.findWithDefault ("q" ++ show q) q (nNames n)
-                                   | q <- S.toList ss ] ++ "}"
-
-      namesMap = M.fromList [ (sid, subsetName ss) | (ss, sid) <- M.toList idMap ]
-      accSet   = S.fromList [ sid | (ss, sid) <- M.toList idMap
-                                  , not (S.null (S.intersection ss (nAccept n))) ]
-      rawDFA   = DFA alpha 0 accSet transMap namesMap Nothing
-  in rawDFA { dDead = detectDeadState rawDFA }
+               Right (qAcc, seen, nextId, M.insert (sid, a) tid tr)
+             Nothing
+               | nextId >= cap -> Left ()
+               | otherwise ->
+                   let tid = nextId
+                   in Right ( qAcc Seq.|> (nxtSet, tid)
+                            , M.insert nxtSet tid seen
+                            , nextId + 1
+                            , M.insert (sid, a) tid tr
+                            )
 
 minimize :: DFA -> DFA
 minimize dInput =

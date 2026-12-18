@@ -77,7 +77,9 @@ isAsyncException :: SomeException -> Bool
 isAsyncException ex = isJust (fromException ex :: Maybe SomeAsyncException)
 
 reportReplException :: SomeException -> IO ()
-reportReplException ex =
+reportReplException ex
+  | Just (TuskellRuntimeError msg) <- fromException ex = hPutStrLn stderr msg
+  | otherwise =
   case (fromException ex :: Maybe IOException) of
     Just ioEx -> hPutStrLn stderr ("I/O error: " ++ show ioEx)
     Nothing -> do
