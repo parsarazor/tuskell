@@ -124,6 +124,8 @@ main = do
     , ("PDA: hand-written looping PDA still reports TIMEOUT", testHandwrittenPdaLoopTimeout)
     , ("Automata: determinize cap permits k=17 and small-cap failure is reported", testDeterminizeStateCap)
     , ("Runtime: determinize cap makes project execution fail as an error", testDeterminizeRuntimeErrorHandling)
+    , ("CFG: CYK decides nullable empty input without enumerating omissions", testCykNullableEmptyFast)
+    , ("Runtime: failed determinize draw preserves the previous artifact", testDeterminizeFailurePreservesArtifact)
     ]
 
 testMixedLanguages :: IO TestResult
@@ -1376,8 +1378,8 @@ kthFromEndNFA k =
           ] )
   in NFA (S.fromList "01") 0 (S.singleton k) trans names
 
-kthFromEndSource :: Int -> String
-kthFromEndSource k = unlines $
+kthFromEndNFASource :: Int -> String
+kthFromEndNFASource k = unlines $
   [ "alphabet Bin = 0 1"
   , "nfa N : Bin"
   , "  start state q0 0->q0 1->q0 1->q1"
@@ -1385,9 +1387,10 @@ kthFromEndSource k = unlines $
   [ "  state q" ++ show i ++ " 0->q" ++ show (i + 1) ++ " 1->q" ++ show (i + 1)
   | i <- [1 .. k - 1]
   ] ++
-  [ "  accept state q" ++ show k
-  , "let D = determinize(N)"
-  ]
+  [ "  accept state q" ++ show k ]
+
+kthFromEndSource :: Int -> String
+kthFromEndSource k = kthFromEndNFASource k ++ "let D = determinize(N)\n"
 
 testDeterminizeStateCap :: IO TestResult
 testDeterminizeStateCap = return $ do
@@ -1413,3 +1416,38 @@ testDeterminizeRuntimeErrorHandling = bracket createUniqueTempDir removeDirector
     Right () -> do
       projectOk <- testProject projDir
       return (assertBool "determinize cap overflow must make project tests ERROR/nonzero" (not projectOk))
+
+testCykNullableEmptyFast :: IO TestResult
+testCykNullableEmptyFast = return $
+  case cykParse nullableGrammar "" of
+    Just (PTEps "S") -> Right ()
+    other -> Left ("nullable grammar must accept the empty string without CNF subset enumeration, got " ++ show other)
+  where
+    nullableNames = [ "A" ++ show i | i <- [1 .. 40 :: Int] ]
+    nullableGrammar = CFG
+      { cfgAlpha = S.singleton 'a'
+      , cfgStart = "S"
+      , cfgNonTerms = S.fromList ("S" : nullableNames)
+      , cfgRules = ("S", map GNT nullableNames) : [ (nt, []) | nt <- nullableNames ]
+      }
+
+testDeterminizeFailurePreservesArtifact :: IO TestResult
+testDeterminizeFailurePreservesArtifact = bracket createUniqueTempDir removeDirectoryRecursive $ \dir -> do
+  let src = kthFromEndNFASource 19 ++ unlines
+        [ "draw N \"Same\""
+        , "draw determinize(N) \"Same\""
+        ]
+  case tokenize src >>= parseProgram of
+    Left err -> return (Left ("parse error: " ++ err))
+    Right ast -> do
+      res <- evalProgram dir ast
+      let dotPath = dir </> "Same.dot"
+      exists <- doesFileExist dotPath
+      contents <- if exists then readFile dotPath else return ""
+      length contents `seq` return $ do
+        assertEq "failed determinize draw stops execution as a runtime error" ExecutionError (erStatus res)
+        assertBool "runtime error names the determinize state cap"
+          ("determinize(N) exceeded 200000 DFA states" `isInfixOf` erSessionLog res)
+        assertBool "the first draw artifact still exists" exists
+        assertBool "failed overwrite preserves the original graph"
+          ("digraph \"N\"" `isInfixOf` contents)

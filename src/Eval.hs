@@ -516,7 +516,7 @@ stepDecl paths env (DDraw _ expr mCustom) = do
     VTM tm   -> drawDot lbl imgBase (tmToDot lbl S.empty S.empty tm) env
     VCFG g   -> do
       let txtPath = logPrefix ++ "_cfg.txt"
-      writeFile txtPath (formatCFG g ++ "\n--- CNF ---\n" ++ formatCFG (toCNF g))
+      writeFileStrict txtPath (formatCFG g ++ "\n--- CNF ---\n" ++ formatCFG (toCNF g))
       emitLine ("[DRAW] " ++ lbl ++ " (CFG) -> wrote grammar & CNF to " ++ txtPath) env
     _        -> emitLine ("[DRAW] skipped unsupported type for " ++ lbl) env
 
@@ -546,25 +546,25 @@ stepDecl paths env (DTrace ln expr inp mLogPath mLim) =
             VDFA d -> do
               let tr = traceDFA lbl d inp
                   lt = formatTraceLog tr
-              writeFile logFile lt
+              writeFileStrict logFile lt
               gRes <- exportGraph graphBase (dfaToDot (lbl ++ " [trace: " ++ inp ++ "]") (trVisitedNodes tr) (trVisitedEdges tr) d)
               finishTrace lbl inp (if trAccepted tr then "ACCEPT" else "REJECT") logFile gRes lt env
             VNFA n -> do
               let tr = traceNFA lbl n inp
                   lt = formatTraceLog tr
-              writeFile logFile lt
+              writeFileStrict logFile lt
               gRes <- exportGraph graphBase (nfaToDot (lbl ++ " [trace: " ++ inp ++ "]") (trVisitedNodes tr) (trVisitedEdges tr) n)
               finishTrace lbl inp (if trAccepted tr then "ACCEPT" else "REJECT") logFile gRes lt env
             VMealy m -> do
               let tr = traceMealy lbl m inp
                   lt = formatTraceLog tr
-              writeFile logFile lt
+              writeFileStrict logFile lt
               gRes <- exportGraph graphBase (mealyToDot (lbl ++ " [trace: " ++ inp ++ "]") (trVisitedNodes tr) (trVisitedEdges tr) m)
               finishTrace lbl inp ("OUT=" ++ show (fromMaybe "" (trOutput tr))) logFile gRes lt env
             VCFG g -> do
               let mTree = cykParse g inp
                   lt    = formatCFGTraceLog lbl g inp mTree
-              writeFile logFile lt
+              writeFileStrict logFile lt
               gRes <- case mTree of
                 Just pt -> exportGraph parseBase (parseTreeToDot (lbl ++ " parse(" ++ inp ++ ")") pt)
                 Nothing -> return (Left "no parse tree (rejected)")
@@ -573,14 +573,14 @@ stepDecl paths env (DTrace ln expr inp mLogPath mLim) =
               let res = runPDA lim p inp
                   lt  = formatPDATraceLog lbl p inp res
                   verd = if pdaTimedOut res then "TIMEOUT" else if pdaAccepted res then "ACCEPT" else "REJECT"
-              writeFile logFile lt
+              writeFileStrict logFile lt
               gRes <- exportGraph graphBase (pdaToDot (lbl ++ " [trace: " ++ inp ++ "]") (pdaVisitedNodes res) (pdaVisitedEdges res) p)
               finishTrace lbl inp verd logFile gRes lt (if pdaTimedOut res then markTimeout env else env)
             VTM tm -> do
               let res  = runTM lim tm inp
                   lt   = formatTMTraceLog lbl tm inp res
                   verd = show (tmrVerdict res)
-              writeFile logFile lt
+              writeFileStrict logFile lt
               gRes <- exportGraph graphBase (tmToDot (lbl ++ " [trace: " ++ inp ++ "]") (tmrVisitedNodes res) (tmrVisitedEdges res) tm)
               finishTrace lbl inp verd logFile gRes lt (recordTM res env)
             _ -> emitLine ("[TRACE] unsupported type for " ++ lbl) env
@@ -597,7 +597,7 @@ stepDecl paths env (DSolve _ name mLim) =
           res = solvePCP lim pcp
           lt  = formatPCPLog pcp lim res
           lf  = opLogDir paths </> (sanitize name ++ "_pcp.log")
-      writeFile lf lt
+      writeFileStrict lf lt
       let summary = case res of
             PCPMatch sol -> "[SOLVE PCP] " ++ name ++ " => MATCH " ++ show (pcpIndices sol)
                          ++ " (" ++ pcpMatched sol ++ ") [saved " ++ lf ++ "]"
@@ -611,7 +611,7 @@ stepDecl paths env (DSolve _ name mLim) =
       let res = solveSAT sat
           lt  = formatSATLog sat res
           lf  = opLogDir paths </> (sanitize name ++ "_sat.log")
-      writeFile lf lt
+      writeFileStrict lf lt
       let summary = case res of
             SATUnsat -> "[SOLVE SAT] " ++ name ++ " => UNSATISFIABLE [saved " ++ lf ++ "]"
             SATModel envM ->
@@ -629,11 +629,11 @@ stepDecl paths env (DReduce _ name _ mCustom) =
           imgBase  = opImageDir paths </> baseName
           lf       = opLogDir paths </> (baseName ++ ".log")
           lt       = formatCliqueLog red
-      writeFile lf lt
+      writeFileStrict lf lt
       gRes <- if length (crNodes red) > 60 || length (crEdges red) > 400
                 then do
                   let dotFile = imgBase ++ ".dot"
-                  writeFile dotFile (cliqueToDot red)
+                  writeFileStrict dotFile (cliqueToDot red)
                   return (Left ("wrote " ++ dotFile ++ " (skipped PNG rendering for large dense graph)"))
                 else exportGraph imgBase (cliqueToDot red)
       let gInfo = case gRes of Right p -> p; Left s -> s
@@ -681,7 +681,7 @@ stepDecl paths env (DProfile _ expr inputs mLim) = do
       lt = formatProfileLog lbl kind (map snd samples)
       timeouts = length (filter fst samples)
       lf = opLogDir paths </> (sanitize lbl ++ "_profile.log")
-  writeFile lf lt
+  writeFileStrict lf lt
   putStrLn $ "[PROFILE] " ++ lbl ++ " (" ++ kind ++ ") saved to " ++ lf
   putStr lt
   return (logLine lt env { rtTimeoutCount = rtTimeoutCount env + timeouts })

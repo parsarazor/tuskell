@@ -7,6 +7,7 @@ module Dot
   , parseTreeToDot
   , cliqueToDot
   , exportGraph
+  , writeFileStrict
   ) where
 
 import Automata
@@ -14,7 +15,7 @@ import CFG
 import PDA
 import TM
 import Decide
-import Control.Exception (try, IOException)
+import Control.Exception (evaluate, try, IOException)
 import Data.List (intercalate, sort)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
@@ -299,11 +300,19 @@ cliqueToDot red = unlines $
                  else " [color=\"#9ca3af\"]"
       in "  v" ++ show u ++ " -- v" ++ show v ++ hi ++ ";"
 
+writeFileStrict :: FilePath -> String -> IO ()
+writeFileStrict path contents = do
+  _ <- evaluate (forceString contents)
+  writeFile path contents
+  where
+    forceString [] = ()
+    forceString (c : cs) = c `seq` forceString cs
+
 exportGraph :: FilePath -> String -> IO (Either String FilePath)
 exportGraph base dotSrc = do
   let dotFile = base ++ ".dot"
       pngFile = base ++ ".png"
-  writeFile dotFile dotSrc
+  writeFileStrict dotFile dotSrc
   res <- try (readProcessWithExitCode "dot" ["-Tpng", dotFile, "-o", pngFile] "") :: IO (Either IOException (ExitCode, String, String))
   case res of
     Right (ExitSuccess, _, _) -> return (Right pngFile)
