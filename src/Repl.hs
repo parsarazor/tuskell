@@ -2,16 +2,19 @@ module Repl
   ( ReplState(..)
   , newReplState
   , evalReplSnippet
+  , evalReplStep
   , runRepl
   ) where
 
+import AST (Program)
 import Eval
 import Lexer
 import Parser
 import Project (resolveImports, resolveImportsFromDir)
 import Semantic
-import Control.Exception (IOException, evaluate, try)
+import Control.Exception (IOException, SomeAsyncException, SomeException, displayException, evaluate, fromException, throwIO, try)
 import Data.Char (isSpace)
+import Data.Maybe (isJust)
 import System.IO (hFlush, hPutStrLn, isEOF, stderr, stdout)
 
 data ReplState = ReplState
@@ -50,16 +53,36 @@ evalReplSnippetWith mSrcPath st src
               mapM_ (putStrLn . formatDiagnostic) diags
               if hasErrors diags
                 then return (st, False)
-                else do
-                  res <- try (evalDeclsFrom (rsOutPaths st) (rsRT st) decls) :: IO (Either IOException RTEnv)
-                  case res of
-                    Left ex -> do
-                      hPutStrLn stderr ("I/O error: " ++ show ex)
-                      return (st, False)
-                    Right rt' ->
-                      if rtEnvFailed rt'
-                        then return (st, False)
-                        else return (st { rsSem = sem', rsRT = rt' }, True)
+                else evalReplStep st sem' decls
+
+-- Evaluate one already-checked REPL step without letting an internal evaluator
+-- failure destroy the interactive session. Synchronous failures leave the input
+-- state untouched; asynchronous exceptions (for example Ctrl-C) are rethrown.
+evalReplStep :: ReplState -> SemEnv -> Program -> IO (ReplState, Bool)
+evalReplStep st sem' decls = do
+  res <- try (evalDeclsFrom (rsOutPaths st) (rsRT st) decls >>= evaluate . forceRTEnvForDecls decls)
+        :: IO (Either SomeException RTEnv)
+  case res of
+    Left ex
+      | isAsyncException ex -> throwIO ex
+      | otherwise -> do
+          reportReplException ex
+          return (st, False)
+    Right rt' ->
+      if rtEnvFailed rt'
+        then return (st, False)
+        else return (st { rsSem = sem', rsRT = rt' }, True)
+
+isAsyncException :: SomeException -> Bool
+isAsyncException ex = isJust (fromException ex :: Maybe SomeAsyncException)
+
+reportReplException :: SomeException -> IO ()
+reportReplException ex =
+  case (fromException ex :: Maybe IOException) of
+    Just ioEx -> hPutStrLn stderr ("I/O error: " ++ show ioEx)
+    Nothing -> do
+      hPutStrLn stderr ("Internal error: " ++ displayException ex)
+      hPutStrLn stderr "This is a Tuskell bug; please report it. The previous REPL environment was preserved."
 
 runRepl :: OutputPaths -> IO ()
 runRepl outPaths = do

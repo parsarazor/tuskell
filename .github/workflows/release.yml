@@ -44,7 +44,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p build/test-obj
-          ghc --make -Wall -Wno-unused-imports -Werror -isrc \
+          ghc --make -Wall -Werror -isrc \
             -outputdir build/test-obj test/TestMain.hs -o build/tuskell-test
           ./build/tuskell-test
 
@@ -61,7 +61,7 @@ jobs:
           echo "PACKAGE=$PACKAGE" >> "$GITHUB_ENV"
           echo "VERSION=$version" >> "$GITHUB_ENV"
           mkdir -p build/obj "$PACKAGE"
-          ghc --make -O2 -Wall -Wno-unused-imports -Werror -isrc \
+          ghc --make -O2 -Wall -Werror -isrc \
             -outputdir build/obj app/Main.hs -o "$PACKAGE/tuskell${{ runner.os == 'Windows' && '.exe' || '' }}"
           cp -R LICENSE examples "$PACKAGE/"
           git rev-parse HEAD > "$PACKAGE/REVISION"

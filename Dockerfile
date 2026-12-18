@@ -12,7 +12,7 @@ COPY app ./app
 COPY examples ./examples
 
 # Zero external Hackage dependencies: compiles cleanly with GHC 9.10 boot libraries only
-RUN ghc --make -O2 -Wall -Wno-unused-imports -Werror -isrc app/Main.hs -o /usr/local/bin/tuskell
+RUN ghc --make -O2 -Wall -Werror -isrc app/Main.hs -o /usr/local/bin/tuskell
 
 ENTRYPOINT ["tuskell"]
 CMD ["examples/sipser_full_tour.tsk", "--out", "/out"]

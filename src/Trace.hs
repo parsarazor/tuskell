@@ -19,7 +19,8 @@ import CFG
 import PDA
 import TM
 import Decide
-import Data.List (intercalate, foldl')
+import Data.List (intercalate)
+import qualified Data.List as L
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 
@@ -54,7 +55,7 @@ traceDFA name d inp =
   let s0    = dStart d
       step0 = TraceStep 0 Nothing Nothing Nothing [] [s0] [] [] "Initial start state"
       (revSteps, finalSt, visN, visE) =
-        foldl' go ([step0], Just s0, S.singleton s0, S.empty) (zip [1..] inp)
+        L.foldl' go ([step0], Just s0, S.singleton s0, S.empty) (zip [1..] inp)
       go (acc, Nothing, vn, ve) (idx, ch) =
         let st = TraceStep idx (Just ch) Nothing Nothing [] [] [] [] "Stuck in implicit DEAD state"
         in (st : acc, Nothing, vn, ve)
@@ -80,7 +81,7 @@ traceNFA name n inp =
       step0 = TraceStep 0 Nothing Nothing Nothing [s0] (S.toList initSet) [] initEps
                 (if null initEps then "Initial start state" else "Initial ε-closure")
       (revSteps, finalSet, visN, visE) =
-        foldl' go ([step0], initSet, initSet, S.fromList initEps) (zip [1..] inp)
+        L.foldl' go ([step0], initSet, initSet, S.fromList initEps) (zip [1..] inp)
 
       go (acc, curSet, vn, ve) (idx, ch) =
         let directEdges =
@@ -107,7 +108,7 @@ traceMealy name m inp =
   let s0    = mStart m
       step0 = TraceStep 0 Nothing Nothing (Just "") [] [s0] [] [] "Initial start state"
       (revSteps, finalSt, revOut, ok, visN, visE) =
-        foldl' go ([step0], Just s0, [], True, S.singleton s0, S.empty) (zip [1..] inp)
+        L.foldl' go ([step0], Just s0, [], True, S.singleton s0, S.empty) (zip [1..] inp)
 
       go (acc, Nothing, outAcc, _, vn, ve) (idx, ch) =
         let st = TraceStep idx (Just ch) Nothing (Just (concat (reverse outAcc))) [] [] [] [] "Halted (no transition)"

@@ -12,7 +12,8 @@ module CFG
   ) where
 
 import PDA
-import Data.List (foldl', intercalate)
+import Data.List (intercalate)
+import qualified Data.List as L
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 
@@ -41,7 +42,7 @@ cfgIsEmpty :: CFG -> Bool
 cfgIsEmpty g = S.notMember (cfgStart g) (fixGen S.empty)
   where
     fixGen gen =
-      let gen' = foldl' (\s (lhs, rhs) ->
+      let gen' = L.foldl' (\s (lhs, rhs) ->
                    if all isGen rhs then S.insert lhs s else s)
                  gen (cfgRules g)
       in if S.size gen' == S.size gen then gen else fixGen gen'
@@ -92,7 +93,7 @@ toCNF g =
     findNullables rs = go S.empty
       where
         go cur =
-          let nxt = foldl' (\s (lhs, rhs) ->
+          let nxt = L.foldl' (\s (lhs, rhs) ->
                       if all (\sym -> case sym of GNT x -> S.member x cur; GTM _ -> False) rhs
                         then S.insert lhs s else s)
                     cur rs
@@ -115,11 +116,11 @@ toCNF g =
           bfs [] vis = vis
           bfs (x : xs) vis =
             let nexts = filter (`S.notMember` vis) (S.toList (M.findWithDefault S.empty x direct))
-            in bfs (xs ++ nexts) (foldl' (flip S.insert) vis nexts)
+            in bfs (xs ++ nexts) (L.foldl' (flip S.insert) vis nexts)
       in M.fromList [ (a, closure a) | a <- S.toList nts ]
 
     isolateTerms nts rs =
-      let (revRs, finalNts, tMap) = foldl' procRule ([], nts, M.empty) rs
+      let (revRs, finalNts, tMap) = L.foldl' procRule ([], nts, M.empty) rs
           tRules = [ (ntName, [GTM c]) | (c, ntName) <- M.toList tMap ]
       in (reverse revRs, finalNts, tRules)
       where
@@ -127,7 +128,7 @@ toCNF g =
           | length rhs < 2 = (r : acc, curNts, tm)
           | otherwise =
               let (lhs, _) = r
-                  (revRhs, curNts', tm') = foldl' replaceSym ([], curNts, tm) rhs
+                  (revRhs, curNts', tm') = L.foldl' replaceSym ([], curNts, tm) rhs
               in ((lhs, reverse revRhs) : acc, curNts', tm')
 
         replaceSym (acc, curNts, tm) sym = case sym of
@@ -139,7 +140,7 @@ toCNF g =
               in (GNT ntName : acc, S.insert ntName curNts, M.insert c ntName tm)
 
     binarizeRules nts rs =
-      let (revRs, finalNts, _) = foldl' binOne ([], nts, (1 :: Int)) rs
+      let (revRs, finalNts, _) = L.foldl' binOne ([], nts, (1 :: Int)) rs
       in (reverse revRs, finalNts)
       where
         binOne (acc, curNts, cnt) (lhs, rhs)
@@ -171,20 +172,20 @@ cykParse g inp =
                | (i, ch) <- zip [0..] inp
                ]
 
-             finalTbl = foldl' (fillLen n binRules) tbl1 [2 .. n]
+             finalTbl = L.foldl' (fillLen n binRules) tbl1 [2 .. n]
          in M.lookup s0 (M.findWithDefault M.empty (0, n) finalTbl)
   where
     fillLen n binRules tbl len =
-      foldl' (fillCell binRules len) tbl [0 .. n - len]
+      L.foldl' (fillCell binRules len) tbl [0 .. n - len]
 
     fillCell binRules len tbl i =
-      let cellMap = foldl' (trySplit binRules tbl i len) M.empty [1 .. len - 1]
+      let cellMap = L.foldl' (trySplit binRules tbl i len) M.empty [1 .. len - 1]
       in M.insert (i, len) cellMap tbl
 
     trySplit binRules tbl i len acc k =
       let leftM  = M.findWithDefault M.empty (i, k) tbl
           rightM = M.findWithDefault M.empty (i + k, len - k) tbl
-      in foldl' (\m (lhs, b, c) ->
+      in L.foldl' (\m (lhs, b, c) ->
            case (M.lookup b leftM, M.lookup c rightM) of
              (Just tL, Just tR) -> M.insertWith (\_ old -> old) lhs (PTNode lhs tL tR) m
              _                  -> m)

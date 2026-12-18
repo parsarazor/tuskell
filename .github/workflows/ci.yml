@@ -32,8 +32,8 @@ jobs:
 
       - name: Build and test (Cabal)
         run: |
-          cabal build all
-          cabal test all --test-show-details=direct
+          cabal build all --ghc-options=-Werror
+          cabal test all --test-show-details=direct --ghc-options=-Werror
 
   docker-build:
     runs-on: ubuntu-latest
