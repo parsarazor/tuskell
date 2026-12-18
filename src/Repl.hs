@@ -51,10 +51,10 @@ evalReplSnippetWith mSrcPath st src
               if hasErrors diags
                 then return (st, False)
                 else do
-                  res <- try (evalDeclsFrom (rsOutPaths st) (rsRT st) decls) :: IO (Either IOException RTEnv)
+                  res <- tryEval (evalDeclsFrom (rsOutPaths st) (rsRT st) decls)
                   case res of
-                    Left ex -> do
-                      hPutStrLn stderr ("I/O error: " ++ show ex)
+                    Left err -> do
+                      hPutStrLn stderr err
                       return (st, False)
                     Right rt' ->
                       if rtEnvFailed rt'

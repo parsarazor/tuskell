@@ -316,9 +316,9 @@ compileAndRunFileDetailed observe srcPath outPaths dumpTokens dumpAST checkOnly 
                         putStrLn "Semantic, type & decidability checks passed with 0 errors."
                         return Checked
                       else do
-                        evalRes <- try (evalProgramWithPaths outPaths ast) :: IO (Either IOException EvalResult)
+                        evalRes <- tryEval (evalProgramWithPaths outPaths ast)
                         case evalRes of
-                          Left ex -> hPutStrLn stderr ("I/O error during execution: " ++ show ex) >> return CompileFailed
+                          Left err -> hPutStrLn stderr err >> return CompileFailed
                           Right res -> return (Executed res)
 
 runProject :: FilePath -> Bool -> IO Bool
