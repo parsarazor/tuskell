@@ -244,7 +244,9 @@ checkDecl env (DLet _ vname expr) =
        Just ty -> env1 { seVars = M.insert vname ty (seVars env1)
                        , sePoisoned = S.delete vname (sePoisoned env1)
                        }
-       Nothing -> env1 { sePoisoned = S.insert vname (sePoisoned env1) }
+       Nothing -> env1 { seVars = M.delete vname (seVars env1)
+                       , sePoisoned = S.insert vname (sePoisoned env1)
+                       }
 
 checkDecl env (DTest ln expr inp mExp _) =
   let (mTy, env1) = checkExpr env expr

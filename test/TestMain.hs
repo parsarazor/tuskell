@@ -119,6 +119,7 @@ main = do
     , ("Parser: uint64-overflow step limit keeps the bounded Int error", testExactLimitOverflow)
     , ("Semantic: failed let definitions do not cascade undefined identifier errors", testFailedLetNoCascade)
     , ("Semantic: incomplete DFA emits one consolidated warning", testIncompleteDfaSingleWarning)
+    , ("Semantic: failed let rebinding discards the stale type", testFailedRebindingPoisonsStaleType)
     ]
 
 testMixedLanguages :: IO TestResult
@@ -1283,4 +1284,21 @@ testIncompleteDfaSingleWarning = return $ do
       , "  state s2"
       , "  state s3"
       , "  accept state s4"
+      ]
+
+testFailedRebindingPoisonsStaleType :: IO TestResult
+testFailedRebindingPoisonsStaleType = return $ do
+  ds <- checkSource src
+  let errs = filter ((== DError) . diagLevel) ds
+  assertEq "failed rebinding must leave only the root undefined-identifier error" 1 (length errs)
+  assertBool "the sole rebinding error must name Nope"
+    (any (\d -> "Nope" `isInfixOf` diagMsg d) errs)
+  where
+    src = unlines
+      [ "alphabet A = a"
+      , "dfa D : A"
+      , "  start accept state q0 a->q0"
+      , "let X = D"
+      , "let X = minimize(Nope)"
+      , "let Y = cnf(X)"
       ]
