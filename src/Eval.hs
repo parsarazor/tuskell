@@ -82,15 +82,14 @@ emptyRTEnv = RTEnv M.empty M.empty [] Completed 0 0
 rtEnvFailed :: RTEnv -> Bool
 rtEnvFailed env = rtStatus env /= Completed
 
--- Fully evaluate an environment without depending on deepseq. Rendering the
--- machine values with Show reaches every lazily constructed field; forcing the
--- characters of that rendering exposes any hidden error thunk before the REPL
--- commits the environment.
+-- Fully evaluate stored definitions without depending on deepseq. Rendering
+-- machine values with Show reaches every lazily constructed field. Session log
+-- entries are already printed or written before they are stored, so forcing
+-- them here would only repeat quadratic amounts of output in a long REPL session.
 forceRTEnv :: RTEnv -> RTEnv
 forceRTEnv env =
   forceString (show (rtAlphas env)) `seq`
   forceString (show (rtVars env)) `seq`
-  forceString (show (rtLogs env)) `seq`
   rtStatus env `seq`
   rtCheckCount env `seq`
   rtTimeoutCount env `seq`
