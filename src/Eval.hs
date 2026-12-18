@@ -26,10 +26,10 @@ import TM
 import Decide
 import Dot
 import Trace
-import Control.Exception (AsyncException, Exception, SomeException, fromException, throw, throwIO, try)
+import Control.Exception (Exception, SomeAsyncException, SomeException, fromException, throw, throwIO, try)
 import Control.Monad (foldM)
 import Data.Char (isAlphaNum)
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import System.Directory (createDirectoryIfMissing, pathIsSymbolicLink)
@@ -61,11 +61,11 @@ tryEval action = do
   res <- try action :: IO (Either SomeException a)
   case res of
     Right x -> return (Right x)
-    Left ex -> case (fromException ex :: Maybe AsyncException) of
-      Just asyncEx -> throwIO asyncEx
-      Nothing -> return $ case fromException ex of
-        Just (TuskellRuntimeError msg) -> Left msg
-        Nothing -> Left (show ex)
+    Left ex
+      | isJust (fromException ex :: Maybe SomeAsyncException) -> throwIO ex
+      | otherwise -> return $ case fromException ex of
+          Just (TuskellRuntimeError msg) -> Left msg
+          Nothing -> Left (show ex)
 
 runtimeErrorAt :: Line -> String -> a
 runtimeErrorAt ln msg = throw (TuskellRuntimeError (formatAt ln ("[RUNTIME ERROR] " ++ msg)))
