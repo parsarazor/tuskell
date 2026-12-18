@@ -7,7 +7,8 @@ module Regex
   ) where
 
 import Automata
-import Data.List (foldl', nub)
+import Data.List (nub)
+import qualified Data.List as L
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 
@@ -44,7 +45,7 @@ parseSeq s = do
   (items, rest) <- go s []
   case reverse items of
     []       -> Right (REps, rest)
-    (x : xs) -> Right (foldl' RSeq x xs, rest)
+    (x : xs) -> Right (L.foldl' RSeq x xs, rest)
   where
     go "" acc           = Right (acc, "")
     go cs@(')' : _) acc = Right (acc, cs)
@@ -95,7 +96,7 @@ regexToNFA :: S.Set Char -> String -> Either String NFA
 regexToNFA alpha pat = do
   ast <- parseRegex pat
   let (st, ac, edges, nextId) = build ast 0
-      transMap = foldl' (\m (u, sym, v) -> M.insertWith S.union (u, sym) (S.singleton v) m)
+      transMap = L.foldl' (\m (u, sym, v) -> M.insertWith S.union (u, sym) (S.singleton v) m)
                         M.empty edges
       namesMap = M.fromList [ (i, "r" ++ show i) | i <- [0 .. nextId - 1] ]
   Right NFA
@@ -165,9 +166,9 @@ dfaToRegex dRaw =
       gStart  = -1
       gAccept = -2
       e0      = M.singleton (gStart, dStart d) REps
-      e1      = foldl' (\m q -> M.insertWith rAlt (q, gAccept) REps m) e0 (S.toList (dAccept d))
-      e2      = foldl' (\m ((u, a), v) -> M.insertWith rAlt (u, v) (RLit a) m) e1 (M.toList (dTrans d))
-      finalG  = foldl' eliminate e2 qs
+      e1      = L.foldl' (\m q -> M.insertWith rAlt (q, gAccept) REps m) e0 (S.toList (dAccept d))
+      e2      = L.foldl' (\m ((u, a), v) -> M.insertWith rAlt (u, v) (RLit a) m) e1 (M.toList (dTrans d))
+      finalG  = L.foldl' eliminate e2 qs
       resAst  = M.findWithDefault REmpty (gStart, gAccept) finalG
   in prettyReg 0 resAst
   where
@@ -177,7 +178,7 @@ dfaToRegex dRaw =
           outNbrs = [ (j, r) | ((i, j), r) <- M.toList g, i == rip, j /= rip, r /= REmpty ]
           updates = [ ((i, j), rSeq ri (rSeq loopR rj)) | (i, ri) <- inNbrs, (j, rj) <- outNbrs ]
           cleaned = M.filterWithKey (\(i, j) _ -> i /= rip && j /= rip) g
-      in foldl' (\m (k, r) -> M.insertWith rAlt k r m) cleaned updates
+      in L.foldl' (\m (k, r) -> M.insertWith rAlt k r m) cleaned updates
 
     escapeLit :: Char -> String
     escapeLit c

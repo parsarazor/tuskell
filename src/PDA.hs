@@ -8,7 +8,7 @@ module PDA
   , runPDA
   ) where
 
-import Data.List (foldl')
+import qualified Data.List as L
 import qualified Data.Map.Strict as M
 import qualified Data.Sequence as Seq
 import qualified Data.Set as S
@@ -84,7 +84,7 @@ runPDA maxConfigs pda inp =
                            , let step = PDAStep (length path + 1) q (ptNext tr)
                                           (ptIn tr) (ptPop tr) (ptPush tr) nxtPos nxtStk
                            ]
-                vis'     = foldl' (\s (c, _) -> S.insert c s) vis moves
+                vis'     = L.foldl' (\s (c, _) -> S.insert c s) vis moves
             in bfs (rest Seq.>< Seq.fromList moves) vis' (explored + 1) curMax nextBest
 
     applyTrans pos mCur stk tr = do

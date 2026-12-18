@@ -14,7 +14,8 @@ module Decide
   , reduceSATToClique
   ) where
 
-import Data.List (foldl', isPrefixOf, nub, sort)
+import Data.List (isPrefixOf, nub, sort)
+import qualified Data.List as L
 import qualified Data.Map.Strict as M
 import qualified Data.Sequence as Seq
 import qualified Data.Set as S
@@ -132,7 +133,7 @@ solveSAT sat =
   case dpll (satClauses sat) M.empty of
     Nothing -> SATUnsat
     Just env ->
-      let fullEnv = foldl' (\m v -> M.insertWith (\_ old -> old) v False m) env (satVars sat)
+      let fullEnv = L.foldl' (\m v -> M.insertWith (\_ old -> old) v False m) env (satVars sat)
       in SATModel fullEnv
   where
     dpll cs env

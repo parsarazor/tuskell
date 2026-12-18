@@ -105,14 +105,14 @@ make build
 2. Build in PowerShell from the repo root:
 ```powershell
 mkdir build\obj -Force
-ghc --make -O2 -Wall -Wno-unused-imports -Werror -isrc -outputdir build\obj app\Main.hs -o build\tuskell.exe
+ghc --make -O2 -Wall -Werror -isrc -outputdir build\obj app\Main.hs -o build\tuskell.exe
 ```
 Run with `.\build\tuskell.exe` (or add the `build\` folder to your Windows `PATH` to run `tuskell` from anywhere).
 
 To run the test suite on Windows:
 ```powershell
 mkdir build\test-obj -Force
-ghc --make -Wall -Wno-unused-imports -Werror -isrc -outputdir build\test-obj test\TestMain.hs -o build\tuskell-test.exe
+ghc --make -Wall -Werror -isrc -outputdir build\test-obj test\TestMain.hs -o build\tuskell-test.exe
 .\build\tuskell-test.exe
 ```
 

@@ -7,6 +7,7 @@ module Eval
   , projectOutputPaths
   , emptyRTEnv
   , rtEnvFailed
+  , forceRTEnv
   , describeRTEnv
   , evalProgram
   , evalProgramWithPaths
@@ -80,6 +81,24 @@ emptyRTEnv = RTEnv M.empty M.empty [] Completed 0 0
 
 rtEnvFailed :: RTEnv -> Bool
 rtEnvFailed env = rtStatus env /= Completed
+
+-- Fully evaluate an environment without depending on deepseq. Rendering the
+-- machine values with Show reaches every lazily constructed field; forcing the
+-- characters of that rendering exposes any hidden error thunk before the REPL
+-- commits the environment.
+forceRTEnv :: RTEnv -> RTEnv
+forceRTEnv env =
+  forceString (show (rtAlphas env)) `seq`
+  forceString (show (rtVars env)) `seq`
+  forceString (show (rtLogs env)) `seq`
+  rtStatus env `seq`
+  rtCheckCount env `seq`
+  rtTimeoutCount env `seq`
+  env
+
+forceString :: String -> ()
+forceString [] = ()
+forceString (c : cs) = c `seq` forceString cs
 
 describeRTEnv :: RTEnv -> [String]
 describeRTEnv env =
