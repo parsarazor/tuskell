@@ -5,6 +5,13 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
@@ -13,10 +20,12 @@ jobs:
       matrix:
         ghc-version: ["9.6", "9.10"]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up GHC and Cabal
-        uses: haskell-actions/setup@v2
+        uses: haskell-actions/setup@32491538473d282b03c60123adbd44def9677079 # v2.13.0
         with:
           ghc-version: ${{ matrix.ghc-version }}
           cabal-version: "3.12"
@@ -38,7 +47,9 @@ jobs:
   docker-build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Build and smoke-test Docker image
         run: |
@@ -48,3 +59,6 @@ jobs:
           test -f docker-out/ch3_tm_aabbcc.log
           test -f docker-out/AnBnCn_profile.log
           docker run --rm tuskell --help
+
+  lint:
+    uses: parsarazor/.github/.github/workflows/lint.yml@v1
